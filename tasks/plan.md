@@ -100,7 +100,7 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Report monotonic elapsed time and current/peak working set through progress and success results.
 - [x] Validate telemetry in the main process and expose it in the task panel without blocking the UI.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify advanced controls, reset defaults, and terminal resource telemetry in the desktop workbench.
 
 ### Phase 9: Explicit Meshing Resource Limits
 
@@ -120,7 +120,7 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Highlight and fit the exact element through the viewport port.
 - [x] Connect quality-row selection to revision-checked workbench location.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify accepted warning location in the desktop workbench.
 
 ### Phase 11: Accepted Quality Issue Properties
 
@@ -130,7 +130,7 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Retain details only for unique accepted issue element IDs through project commit.
 - [x] Show type, nodes, region, geometry association, and applicable metric values.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify accepted warning properties in the desktop workbench.
 
 ### Phase 12: Accepted Issue-Only Display
 
@@ -140,7 +140,7 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Add the quality-panel filter and connect it through revision-checked viewport behavior.
 - [x] Restore the full mesh surface when the filter is disabled or stale state is cleared.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify filter toggling and issue location while filtered in the desktop workbench.
 
 ### Phase 13: Revision-Bound Export Snapshot
 
@@ -210,7 +210,7 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Verify shared interface topology on touching Solids and exact source provenance on touching and overlapping Solids.
 - [x] Gate conformal interface quality using tetrahedron connectivity while retaining non-manifold edge checks.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify conformal meshing in the desktop workbench and check the generated interface connectivity.
 
 ### Later Slices
 
@@ -219,7 +219,8 @@ recomputes. The Controller now commits a quality-valid mesh through
   - [x] Connect validated bands to the OCCT viewport preparation and display port.
   - [x] Expose surface metrics, explicit user thresholds, Apply, and the applied legend.
   - [x] Verify Release build and all 24 tests with unrestricted temporary-file access.
-  - [ ] Complete desktop visual acceptance and approve preset threshold profiles.
+  - [x] Verify explicit thresholds and the applied legend in the desktop workbench.
+  - [ ] Approve preset threshold profiles.
 - [x] Persist mesh settings, the current neutral mesh, and accepted quality results.
   - [x] Implement and test the versioned mesh/settings.json entry codec.
   - [x] Add committed mesh/quality.json storage with independent recomputation and paired meshbin tests.
@@ -237,6 +238,13 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Verify Release x64: focused geometry tests (3/3), full suite (32/32).
 - [x] Aggregate checks into a revision-bound report.
 - [x] Display the report in the workbench and locate Solids by geometry ID.
+
+### Accepted Quality Issue Navigation
+
+- [x] Add Previous and Next actions to the accepted issue table.
+- [x] Reuse revision-checked location and properties for navigation.
+- [x] Verify endpoints, report replacement, and exact issue identity in Release tests.
+- [x] Verify navigation with the issue-only filter off and on in the desktop workbench.
 
 ## Risks and Mitigations
 

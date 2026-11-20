@@ -130,6 +130,38 @@ Expected: previous `.cceda` remains readable, temporary file does not replace it
 
 Record build/dependency versions, model digest and ID, mode/settings digest, expected/actual result, screenshot path, error code/log path, elapsed time, peak memory, and node/element counts.
 
+### 2026-11-21 Desktop Smoke Results
+
+Release x64 from `db4b219` and the accepted-issue navigation change, on Windows
+25H2 build 26200.9974 with Qt 6.8.3, OCCT 8.0.0, and Gmsh
+`4.15.2-git-657c8e9`.
+
+- **Advanced controls and telemetry.** Enabled tetrahedron optimization, then
+  verified that Reset Defaults clears it and restores independent meshing.
+  The successful conformal task showed 0.29 s, 25.2 MiB peak working set, and
+  one attempt.
+- **Conformal meshing.** Imported two 10 mm cubes touching at `x = 10 mm`
+  (STEP SHA-256 `afe8ad80a65a3da68d97eee836c93f7285150c09d71bd0db54b079edcb586b2c`).
+  Automatic sizes and Delaunay produced 426 nodes, 740 triangles, and 1,423
+  tetrahedra. The workbench displayed accepted mesh revision 1 on geometry
+  revision 1 with zero quality issues. In job
+  `mesh-5700cd14-0e0f-4438-a50f-9b2558eb6dec` under `%TEMP%/CCEDA/jobs`,
+  the result map associated two volume entities with distinct source Solids.
+  Intermediate mesh connectivity showed 68 shared triangular facets using
+  45 shared nodes.
+- **Surface coloring.** On the conformal mesh, applied minimum-angle boundaries
+  of 55° (warning) and 45° (critical). The viewport showed green, amber, and
+  red bands, and the legend showed green for angles at least 55° and red below
+  45°. Preset threshold profiles still require approval.
+- **Accepted issue inspection.** Reopened a synthetic package based on the
+  persistence test fixture with orientation warnings on triangles 101 and 102.
+  Next and Previous framed the corresponding triangle and updated its element
+  properties. The detail table showed node IDs, region, geometry association,
+  and metrics. Toggling issue-only mode switched the workbench display status,
+  and location worked while the filter was active. Both fixture triangles
+  have warnings. The automated triangulation test verifies exclusion of
+  elements without issues.
+
 ## 6. Release Gates
 
 - AC-001 through AC-006 MUST pass.

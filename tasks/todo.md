@@ -48,6 +48,7 @@
 - [x] Publish and validate elapsed-time and working-set telemetry.
 - [x] Show live and terminal resource summaries in the workbench.
 - [x] Run focused and full Release verification.
+- [x] Verify advanced controls, reset defaults, and terminal telemetry on desktop.
 
 ## Explicit Meshing Resource Limits
 
@@ -66,7 +67,7 @@
 - [x] Highlight and fit the exact element through the viewport port.
 - [x] Connect the quality issue table to the current mesh presentation.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify accepted warning location on desktop.
 
 ## Accepted Quality Issue Properties
 
@@ -76,7 +77,7 @@
 - [x] Carry the bounded details through accepted mesh commit.
 - [x] Present element metadata and applicable metrics in the Quality view.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify accepted warning properties on desktop.
 
 ## Accepted Issue-Only Display
 
@@ -86,7 +87,7 @@
 - [x] Add the Quality view filter and revision-checked viewport connection.
 - [x] Reset the filter when quality or the mesh presentation is cleared.
 - [x] Run focused and full Release verification.
-- [ ] Complete desktop runtime verification from an interactive Windows session.
+- [x] Verify filter toggling and location while filtered on desktop.
 
 ## Revision-Bound Export Snapshot
 
@@ -155,7 +156,7 @@
 - [x] Resolve fragment provenance using OCCT history and verify exact shared interface facets on touching boxes.
 - [x] Verify that the quality gate accepts valid conformal junctions and still flags non-manifold surface edges.
 - [x] Run focused and full Release verification.
-- [ ] Rerun desktop conformal meshing on the corrected Release build.
+- [x] Rerun desktop conformal meshing on the corrected Release build.
 
 ## Quality Coloring And Threshold Profiles
 
@@ -164,7 +165,8 @@
 - [x] Connect validated bands to the OCCT viewport preparation and display port.
 - [x] Expose surface metrics, explicit user thresholds, Apply, and the applied legend.
 - [x] Verify Release build and all 24 tests with unrestricted temporary-file access.
-- [ ] Complete desktop visual acceptance and approve preset threshold profiles.
+- [x] Verify explicit threshold coloring and the applied legend on desktop.
+- [ ] Approve preset threshold profiles.
 
 ## Project Persistence
 
@@ -203,3 +205,11 @@ desktop save-failure reporting, are tracked in [manual acceptance](../docs/spec/
   unavailable Solid outcomes, and row activation.
 - [x] Verify Release x64 (33/33) and smoke-test STEP import, Solid row location,
   and report recalculation on project reopen in the desktop workbench.
+
+## Accepted Quality Issue Navigation
+
+- [x] Add Previous and Next controls backed by the existing issue selection.
+- [x] Cover list boundaries, empty results, and revision replacement in the panel test.
+- [x] Verify Release x64 (33/33) and exercise the controls on a restored warning mesh.
+
+Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual-acceptance.md#2026-11-21-desktop-smoke-results).
