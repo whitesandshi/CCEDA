@@ -213,6 +213,10 @@ snapshot only with issue-bounded element details.
 - Successful location makes the mesh visible, replaces the prior element
   highlight, and fits the view to the highlighted element. Clearing or
   replacing the mesh presentation also clears its element highlight.
+- Previous issue and Next issue select adjacent records in accepted report
+  order and use the same details and location path as table selection. Next
+  starts at the first issue when no row is selected. Navigation stops at the
+  list boundaries and resets when the report is replaced or cleared.
 
 ## 10. Accepted-Issue Element Properties
 

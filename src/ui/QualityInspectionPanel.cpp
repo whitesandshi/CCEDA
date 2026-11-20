@@ -4,10 +4,12 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QSignalBlocker>
 #include <QLabel>
+#include <QPushButton>
 #include <QSplitter>
 #include <QTableView>
 #include <QTableWidget>
@@ -307,7 +309,16 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
       emit issueOnlyDisplayChanged(meshRevision_, enabled);
     }
   });
-  layout->addWidget(issueOnlyDisplay_);
+  auto* issueControls = new QHBoxLayout();
+  issueControls->addWidget(issueOnlyDisplay_);
+  issueControls->addStretch();
+  previousIssue_ = new QPushButton(tr("Previous issue"), this);
+  previousIssue_->setObjectName("previousQualityIssue");
+  nextIssue_ = new QPushButton(tr("Next issue"), this);
+  nextIssue_->setObjectName("nextQualityIssue");
+  issueControls->addWidget(previousIssue_);
+  issueControls->addWidget(nextIssue_);
+  layout->addLayout(issueControls);
 
   auto* splitter = new QSplitter(Qt::Vertical, this);
   summaries_ = new QTableView(splitter);
@@ -347,6 +358,7 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
   issueDetails_->hide();
   connect(issues_->selectionModel(), &QItemSelectionModel::currentRowChanged,
     this, [this](const QModelIndex& current) {
+      updateIssueNavigation();
       showIssueDetail(issueModel_->issueDetail(current.row()));
       const auto identity = issueModel_->issueIdentity(current.row());
       if (identity)
@@ -354,6 +366,15 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
         emit issueElementSelected(identity->first, identity->second);
       }
     });
+  connect(previousIssue_, &QPushButton::clicked, this, [this] {
+    issues_->setCurrentIndex(issueModel_->index(issues_->currentIndex().row() - 1, 0));
+  });
+  connect(nextIssue_, &QPushButton::clicked, this, [this] {
+    issues_->setCurrentIndex(issueModel_->index(issues_->currentIndex().row() + 1, 0));
+  });
+  connect(issueModel_.get(), &QAbstractItemModel::modelReset,
+    this, &QualityInspectionPanel::updateIssueNavigation);
+  updateIssueNavigation();
   splitter->setStretchFactor(0, 1);
   splitter->setStretchFactor(1, 1);
   splitter->setStretchFactor(2, 1);
@@ -361,6 +382,13 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
 }
 
 QualityInspectionPanel::~QualityInspectionPanel() = default;
+
+void QualityInspectionPanel::updateIssueNavigation()
+{
+  const int row = issues_->currentIndex().row();
+  previousIssue_->setEnabled(row > 0);
+  nextIssue_->setEnabled(row + 1 < issueModel_->rowCount());
+}
 
 void QualityInspectionPanel::showQuality(
   std::shared_ptr<const application::AcceptedMeshQuality> quality)

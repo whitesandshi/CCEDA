@@ -47,6 +47,7 @@ private:
   class IssueModel;
   void createColoringControls(QVBoxLayout* layout);
   void updateColoringControls();
+  void updateIssueNavigation();
 
   void showIssueDetail(
     const mesh_quality::MeshQualityElementDetail* detail);
@@ -55,6 +56,8 @@ private:
   QCheckBox* issueOnlyDisplay_ = nullptr;
   QTableView* summaries_ = nullptr;
   QTableView* issues_ = nullptr;
+  QPushButton* previousIssue_ = nullptr;
+  QPushButton* nextIssue_ = nullptr;
   QTableWidget* issueDetails_ = nullptr;
   std::unique_ptr<SummaryModel> summaryModel_;
   std::unique_ptr<IssueModel> issueModel_;

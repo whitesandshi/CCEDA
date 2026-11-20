@@ -40,9 +40,11 @@ int main(int argc, char* argv[])
   auto* issues = panel.findChild<QTableView*>("qualityIssueTable");
   auto* details = panel.findChild<QTableWidget*>("qualityIssueDetailsTable");
   auto* issueOnly = panel.findChild<QCheckBox*>("qualityIssueOnlyDisplayCheckBox");
-  expect(status && summaries && issues && details && issueOnly,
+  auto* previousIssue = panel.findChild<QPushButton*>("previousQualityIssue");
+  auto* nextIssue = panel.findChild<QPushButton*>("nextQualityIssue");
+  expect(status && summaries && issues && details && issueOnly && previousIssue && nextIssue,
     "quality inspection exposes status, summary, issue, detail, and issue-only views");
-  if (!status || !summaries || !issues || !details || !issueOnly)
+  if (!status || !summaries || !issues || !details || !issueOnly || !previousIssue || !nextIssue)
   {
     return EXIT_FAILURE;
   }
@@ -50,6 +52,8 @@ int main(int argc, char* argv[])
     "quality inspection starts empty");
   expect(!issueOnly->isEnabled() && !issueOnly->isChecked(),
     "issue-only display starts disabled and clear");
+  expect(!previousIssue->isEnabled() && !nextIssue->isEnabled(),
+    "issue navigation starts disabled");
 
   auto quality = std::make_shared<cceda::application::AcceptedMeshQuality>();
   quality->meshRevision = 7;
@@ -149,7 +153,9 @@ int main(int argc, char* argv[])
   issueOnly->setChecked(true);
   expect(issueOnlyMeshRevision == 7 && issueOnlyEnabled == true,
     "issue-only display changes publish the accepted mesh revision");
-  issues->setCurrentIndex(issues->model()->index(0, 0));
+  expect(!previousIssue->isEnabled() && nextIssue->isEnabled(),
+    "navigation starts at the first issue when no row is selected");
+  nextIssue->click();
   expect(selectedMeshRevision == 7 && selectedElementId == 42,
     "selecting an issue publishes its accepted mesh revision and exact element ID");
   expect(!details->isHidden() && details->rowCount() == 10,
@@ -163,12 +169,30 @@ int main(int argc, char* argv[])
       && details->item(9, 1)->text() == "No",
     "selected issue details expose stable metric IDs and typed values");
   issues->setCurrentIndex(issues->model()->index(1, 0));
+  expect(previousIssue->isEnabled() && !nextIssue->isEnabled(),
+    "direct selection synchronizes navigation at the last row");
   expect(details->rowCount() == 9
       && details->item(1, 1)->text() == "Tetrahedron4"
       && details->item(2, 1)->text() == "10, 20, 30, 40"
       && details->item(8, 0)->text() == "tetrahedron.scaled-jacobian"
       && details->item(8, 1)->text() == "0.8",
     "tetrahedron selection exposes its four nodes and all applicable metrics");
+  previousIssue->click();
+  expect(selectedMeshRevision == 7 && selectedElementId == 42
+      && !previousIssue->isEnabled() && nextIssue->isEnabled(),
+    "previous selects the exact issue and stops at the first row");
+  nextIssue->click();
+  expect(selectedElementId == 84 && !nextIssue->isEnabled(),
+    "next selects the adjacent issue and stops at the last row");
+
+  auto replacement = std::make_shared<cceda::application::AcceptedMeshQuality>(*quality);
+  replacement->meshRevision = 8;
+  panel.showQuality(replacement);
+  expect(!previousIssue->isEnabled() && nextIssue->isEnabled(),
+    "replacing an issue list resets navigation");
+  nextIssue->click();
+  expect(selectedMeshRevision == 8 && selectedElementId == 42,
+    "navigation uses the replacement mesh revision");
 
   auto cleanQuality =
     std::make_shared<cceda::application::AcceptedMeshQuality>(*quality);
@@ -178,6 +202,8 @@ int main(int argc, char* argv[])
     "an empty issue table does not consume quality summary space");
   expect(!issueOnly->isEnabled() && !issueOnly->isChecked(),
     "replacing quality without issues disables and clears issue-only display");
+  expect(!previousIssue->isEnabled() && !nextIssue->isEnabled(),
+    "an empty replacement disables navigation");
 
   panel.clearQuality();
   auto* metric = panel.findChild<QComboBox*>("qualityColorMetric");
