@@ -305,8 +305,15 @@ int main(int argc, char** argv)
       "conformal Fragment/Imprint handles overlapping task Solids");
     if (overlappingSnapshot.snapshot)
     {
-      expect(overlappingSnapshot.snapshot->regions.size() >= 2,
-        "overlapping conformal input produces mapped fragments");
+      const auto& regions = overlappingSnapshot.snapshot->regions;
+      expect(regions.size() == 3,
+        "overlapping boxes produce two outer fragments and one shared fragment");
+      for (const auto& region : regions)
+      {
+        const bool shared = region.brepBoundsMm[0] > 4.9 && region.brepBoundsMm[3] < 10.1;
+        expect(region.sourceSolidGeometryIds.size() == (shared ? 2 : 1),
+          "only the shared fragment maps to both source Solids");
+      }
       expect(geometryService.currentDocument().revision == overlappingImported.document.revision,
         "multi-Solid conformal preparation preserves canonical revision");
     }

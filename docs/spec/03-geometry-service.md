@@ -217,7 +217,7 @@ Contains target revision, issue IDs, ordered actions/parameters, classification 
   canonical millimeters. Bounds are computed from geometry without adding
   triangulation and are sealed by the mapping-file SHA-256.
 - Prefer existing shared topology in conformal mode.
-- Run task-only imprint/fragmentation on a copy, never silently on canonical project geometry. The explicit conformal meshing mode now applies OCCT Fragment/Imprint to the revision-bound snapshot and records each fragment's source Solid mapping.
+- Run task-only imprint/fragmentation on a copy, never silently on canonical project geometry. The explicit conformal meshing mode applies OCCT Fragment/Imprint to the revision-bound snapshot. Map each fragment to the unchanged or modified result of each source Solid using OCCT splitter history. Fail if a source Solid or result fragment has no mapping. Bounds are used for Worker entity reconciliation.
 - Output original-Solid to task-region mapping for any task-only topology changes.
 - Persisting such a change requires a separate confirmed healing transaction.
 

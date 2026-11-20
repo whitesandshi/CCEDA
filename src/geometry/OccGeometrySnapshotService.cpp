@@ -99,16 +99,6 @@ bool directoryIsEmpty(const std::filesystem::path& path)
     == std::filesystem::directory_iterator();
 }
 
-bool boundsOverlap(
-  const std::array<double, 6>& left,
-  const std::array<double, 6>& right)
-{
-  constexpr double tolerance = 1.0e-9;
-  return left[0] <= right[3] + tolerance && right[0] <= left[3] + tolerance
-    && left[1] <= right[4] + tolerance && right[1] <= left[4] + tolerance
-    && left[2] <= right[5] + tolerance && right[2] <= left[5] + tolerance;
-}
-
 std::optional<std::string> sha256File(const std::filesystem::path& path)
 {
   QFile file(qtPath(path));
@@ -491,31 +481,37 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
       {
         ShapeMap resultSolids;
         TopExp::MapShapes(splitter->Shape(), TopAbs_SOLID, resultSolids);
+        fragments.reserve(resultSolids.Extent());
         for (int solidIndex = 1; solidIndex <= resultSolids.Extent(); ++solidIndex)
         {
-          const TopoDS_Shape& piece = resultSolids.FindKey(solidIndex);
-          Bnd_Box pieceBounds;
-          BRepBndLib::AddOptimal(piece, pieceBounds, false, false);
-          if (piece.IsNull() || piece.ShapeType() != TopAbs_SOLID
-              || pieceBounds.IsVoid() || pieceBounds.IsOpen())
-          {
-            continue;
-          }
-          std::array<double, 6> bounds{};
-          pieceBounds.Get(bounds[0], bounds[1], bounds[2],
-            bounds[3], bounds[4], bounds[5]);
-          std::vector<std::size_t> sources;
-          for (std::size_t sourceIndex = 0;
-               sourceIndex < sourceSolids.size(); ++sourceIndex)
-          {
-            if (boundsOverlap(bounds, sourceSolids[sourceIndex].region.brepBoundsMm))
+          fragments.push_back({resultSolids.FindKey(solidIndex), {}});
+        }
+        for (std::size_t sourceIndex = 0; sourceIndex < sourceSolids.size(); ++sourceIndex)
+        {
+          const auto& source = sourceSolids[sourceIndex].shape;
+          bool mapped = false;
+          const auto recordSource = [&](const TopoDS_Shape& shape) {
+            const int index = resultSolids.FindIndex(shape);
+            if (index == 0)
+            {
+              return;
+            }
+            mapped = true;
+            auto& sources = fragments.at(index - 1).sources;
+            if (sources.empty() || sources.back() != sourceIndex)
             {
               sources.push_back(sourceIndex);
             }
-          }
-          if (!sources.empty())
+          };
+          recordSource(source);
+          for (const TopoDS_Shape& modified : splitter->Modified(source))
           {
-            fragments.push_back({piece, std::move(sources)});
+            recordSource(modified);
+          }
+          if (!mapped)
+          {
+            return fail(GeometrySnapshotErrorCode::ConformalPreparationFailed,
+              "OCCT Fragment/Imprint lost a source Solid");
           }
         }
       }
