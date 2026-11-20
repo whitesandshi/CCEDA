@@ -74,6 +74,14 @@ with one use is neutral. Two uses in the same direction produce an
 produce a commit-blocking `non-manifold-surface-edge` issue for every incident
 element.
 
+In a conformal multi-region mesh, check exterior triangles together and
+internal interface triangles separately for each unordered pair of regions.
+A triangle qualifies for the interface check only when its exact node triplet
+occurs once in the surface mesh, bounds exactly two tetrahedra from different
+regions on opposite sides, and is assigned to one of those regions. All other
+triangles use the ordinary edge check. This lets an internal interface meet
+the exterior without treating the resulting three triangle uses as a defect.
+
 ## 5. Tetrahedron4 Formulas
 
 For ordered vertices `a`, `b`, `c`, and `d`:

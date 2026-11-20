@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -112,6 +113,109 @@ using NodeLookup =
   std::unordered_map<domain::MeshNodeId, Vector3>;
 using EdgeUses =
   std::unordered_map<EdgeKey, EdgeRecord, EdgeKeyHash>;
+using SurfaceFacet = std::array<domain::MeshNodeId, 3>;
+using RegionPair = std::pair<domain::MeshRegionId, domain::MeshRegionId>;
+
+struct FacetIncidence
+{
+  std::size_t triangleCount = 0;
+  std::size_t tetrahedronCount = 0;
+  RegionPair regions{};
+  double firstSide = 0.0;
+  double secondSide = 0.0;
+};
+
+SurfaceFacet facetOf(const domain::MeshElement& element, std::size_t omitted)
+{
+  SurfaceFacet facet{};
+  std::size_t index = 0;
+  for (std::size_t slot = 0; slot < element.nodeIds.size(); ++slot)
+  {
+    if (slot != omitted)
+    {
+      facet.at(index++) = element.nodeIds.at(slot);
+    }
+  }
+  std::sort(facet.begin(), facet.end());
+  return facet;
+}
+
+using SurfaceIncidences = std::map<SurfaceFacet, FacetIncidence>;
+
+SurfaceIncidences findSurfaceIncidences(
+  const domain::MeshModel& mesh, const NodeLookup& nodes)
+{
+  SurfaceIncidences incidences;
+  if (mesh.conformity != domain::MeshConformity::Conformal
+    || mesh.regions.size() < 2)
+  {
+    return incidences;
+  }
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.type == domain::MeshElementType::Triangle3)
+    {
+      ++incidences[facetOf(element, 3)].triangleCount;
+    }
+  }
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.type != domain::MeshElementType::Tetrahedron4)
+    {
+      continue;
+    }
+    for (std::size_t omitted = 0; omitted < element.nodeIds.size(); ++omitted)
+    {
+      const SurfaceFacet facet = facetOf(element, omitted);
+      auto entry = incidences.find(facet);
+      if (entry == incidences.end())
+      {
+        continue;
+      }
+      FacetIncidence& incidence = entry->second;
+      if (++incidence.tetrahedronCount > 2)
+      {
+        continue;
+      }
+      const Vector3& a = nodes.at(facet.at(0));
+      const Vector3 normal = cross(nodes.at(facet.at(1)) - a,
+        nodes.at(facet.at(2)) - a);
+      const double side = dot(normal, nodes.at(element.nodeIds.at(omitted)) - a);
+      if (incidence.tetrahedronCount == 1)
+      {
+        incidence.regions.first = element.regionId;
+        incidence.firstSide = side;
+      }
+      else
+      {
+        incidence.regions.second = element.regionId;
+        incidence.secondSide = side;
+      }
+    }
+  }
+  return incidences;
+}
+
+RegionPair interfaceRegions(
+  const domain::MeshElement& triangle, const SurfaceIncidences& incidences)
+{
+  const auto entry = incidences.find(facetOf(triangle, 3));
+  if (entry == incidences.end())
+  {
+    return {};
+  }
+  const FacetIncidence& facet = entry->second;
+  const auto [first, second] = facet.regions;
+  if (facet.triangleCount == 1 && facet.tetrahedronCount == 2
+    && first != second && (triangle.regionId == first || triangle.regionId == second)
+    && std::isfinite(facet.firstSide) && std::isfinite(facet.secondSide)
+    && ((facet.firstSide < 0.0 && facet.secondSide > 0.0)
+      || (facet.firstSide > 0.0 && facet.secondSide < 0.0)))
+  {
+    return {std::min(first, second), std::max(first, second)};
+  }
+  return {};
+}
 
 void addIssue(
   MeshQualityReport& report,
@@ -535,12 +639,16 @@ MeshQualityEvaluationResult evaluateMeshQuality(
 
   EdgeUses edges;
   edges.reserve(static_cast<std::size_t>(validation.triangleCount));
+  const SurfaceIncidences incidences = findSurfaceIncidences(mesh, nodes);
+  std::map<RegionPair, EdgeUses> interfaceEdges;
   for (const domain::MeshElement& element : mesh.elements)
   {
     if (element.type == domain::MeshElementType::Triangle3)
     {
-      report.triangles.push_back(
-        evaluateTriangle(element, nodes, report, edges));
+      const RegionPair regions = incidences.empty()
+        ? RegionPair{} : interfaceRegions(element, incidences);
+      EdgeUses& triangleEdges = regions.first == 0 ? edges : interfaceEdges[regions];
+      report.triangles.push_back(evaluateTriangle(element, nodes, report, triangleEdges));
     }
     else
     {
@@ -550,6 +658,10 @@ MeshQualityEvaluationResult evaluateMeshQuality(
   }
 
   evaluateTriangleOrientation(edges, report);
+  for (auto& entry : interfaceEdges)
+  {
+    evaluateTriangleOrientation(entry.second, report);
+  }
   sortAndDeduplicateIssues(report);
   return {
     std::move(report),

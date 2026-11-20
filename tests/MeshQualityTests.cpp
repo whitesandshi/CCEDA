@@ -222,6 +222,44 @@ void nonManifoldSurfaceEdgesBlockCommit()
   }
 }
 
+void conformalJunctionRequiresProvenInterface()
+{
+  using namespace cceda;
+  using namespace domain;
+  MeshModel mesh = makeReferenceMesh();
+  mesh.conformity = MeshConformity::Conformal;
+  mesh.regions.push_back({8, {"solid-2"}});
+  mesh.nodes.push_back({14, 0.5, 0.0, -1.0, {}});
+  mesh.elements = {
+    {101, MeshElementType::Triangle3, {10, 11, 12, 0}, 7, "solid-1"},
+    {102, MeshElementType::Triangle3, {10, 11, 13, 0}, 7, "solid-1"},
+    {103, MeshElementType::Triangle3, {11, 10, 14, 0}, 8, "solid-2"},
+    {201, MeshElementType::Tetrahedron4, {10, 11, 12, 13}, 7, "solid-1"},
+    {202, MeshElementType::Tetrahedron4, {11, 10, 12, 14}, 8, "solid-2"},
+  };
+  const auto evaluate = [&]() {
+    return mesh_quality::evaluateMeshQuality(mesh, MeshValidationMode::WorkerArtifact);
+  };
+  const auto shared = evaluate();
+  expect(shared.report && shared.report->issues.empty(),
+    "an exact cross-region interface can terminate at an exterior edge");
+
+  mesh.nodes.back().z = 2.0;
+  std::swap(mesh.elements.back().nodeIds.at(0), mesh.elements.back().nodeIds.at(1));
+  const auto sameSide = evaluate();
+  expect(sameSide.report && findIssue(*sameSide.report, 101,
+      mesh_quality::MeshQualityIssueCode::NonManifoldSurfaceEdge),
+    "same-side tetrahedra cannot qualify a facet as an interface");
+
+  mesh.nodes.back().z = -1.0;
+  std::swap(mesh.elements.back().nodeIds.at(0), mesh.elements.back().nodeIds.at(1));
+  mesh.elements.push_back(
+    {104, MeshElementType::Triangle3, {11, 10, 12, 0}, 8, "solid-2"});
+  const auto duplicate = evaluate();
+  expect(duplicate.report && !duplicate.report->validForCommit(),
+    "duplicate interface triangles cannot exempt a non-manifold edge");
+}
+
 void invertedAndDegenerateElementsBlockCommit()
 {
   using namespace cceda;
@@ -324,6 +362,7 @@ int main()
   referenceElementsProduceIdealMetrics();
   sharedTriangleOrientationIsDetected();
   nonManifoldSurfaceEdgesBlockCommit();
+  conformalJunctionRequiresProvenInterface();
   invertedAndDegenerateElementsBlockCommit();
   structurallyInvalidMeshIsRejected();
   if (failures == 0)

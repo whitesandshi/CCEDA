@@ -23,9 +23,12 @@
 #include <gp_Pnt.hxx>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace {
@@ -82,7 +85,7 @@ QJsonObject parseMessage(const QByteArray& line)
         : QJsonObject{};
 }
 
-bool writeTwoSolidStep(const QString& path)
+bool writeTwoSolidStep(const QString& path, double secondBoxX)
 {
     BRep_Builder builder;
     TopoDS_Compound compound;
@@ -90,7 +93,7 @@ bool writeTwoSolidStep(const QString& path)
     builder.Add(compound, BRepPrimAPI_MakeBox(
         gp_Pnt(0.0, 0.0, 0.0), 1.0, 1.0, 1.0).Solid());
     builder.Add(compound, BRepPrimAPI_MakeBox(
-        gp_Pnt(3.0, 0.0, 0.0), 1.0, 1.0, 1.0).Solid());
+        gp_Pnt(secondBoxX, 0.0, 0.0), 1.0, 1.0, 1.0).Solid());
     STEPControl_Writer writer;
     const QByteArray nativePath = QFile::encodeName(path);
     return writer.Transfer(compound, STEPControl_AsIs) == IFSelect_RetDone
@@ -232,6 +235,44 @@ bool rejectsTinyWorkingSetLimit(
     return passed;
 }
 
+bool hasSharedInterface(const cceda::domain::MeshModel& mesh)
+{
+    using namespace cceda::domain;
+    using Facet = std::array<MeshNodeId, 3>;
+    std::set<MeshNodeId> interfaceNodes;
+    for (const MeshNode& node : mesh.nodes) {
+        if (std::abs(node.x - 1.0) < 1e-8) {
+            interfaceNodes.insert(node.id);
+        }
+    }
+
+    std::map<MeshRegionId, std::set<Facet>> volumeFacets;
+    std::set<Facet> surfaceFacets;
+    for (const MeshElement& element : mesh.elements) {
+        const auto& nodes = element.nodeIds;
+        for (std::size_t omitted = 0; omitted < nodes.size(); ++omitted) {
+            if (element.type == MeshElementType::Triangle3 && omitted != 3) {
+                continue;
+            }
+            Facet facet{nodes[(omitted + 1) % 4], nodes[(omitted + 2) % 4],
+                nodes[(omitted + 3) % 4]};
+            if (!std::all_of(facet.begin(), facet.end(),
+                    [&](MeshNodeId id) { return interfaceNodes.count(id) != 0; })) {
+                continue;
+            }
+            std::sort(facet.begin(), facet.end());
+            auto& facets = element.type == MeshElementType::Triangle3
+                ? surfaceFacets : volumeFacets[element.regionId];
+            if (!facets.insert(facet).second) {
+                return false;
+            }
+        }
+    }
+    return volumeFacets.size() == 2 && !surfaceFacets.empty()
+        && std::all_of(volumeFacets.begin(), volumeFacets.end(),
+            [&](const auto& region) { return region.second == surfaceFacets; });
+}
+
 bool multiRegionWorkerPublishesEverySolid(
     const QString& workerPath,
     const QString& gmshPath,
@@ -243,8 +284,10 @@ bool multiRegionWorkerPublishesEverySolid(
     QTemporaryDir workspace(QDir::current().filePath(
         "cceda-worker-multi-job-XXXXXX"));
     const QString stepPath = QDir(source.path()).filePath("two-solids.step");
+    const bool conformal =
+        mode == cceda::domain::MeshGenerationMode::ConformalMultiRegion;
     if (!source.isValid() || !workspace.isValid()
-        || !writeTwoSolidStep(stepPath)
+        || !writeTwoSolidStep(stepPath, conformal ? 1.0 : 3.0)
         || !writeRequest(workspace.path(), stepPath, {}, mode)) {
         return false;
     }
@@ -325,9 +368,11 @@ bool multiRegionWorkerPublishesEverySolid(
         cceda::domain::MeshValidationMode::WorkerArtifact);
     return decoded.succeeded()
         && decoded.mesh->regions.size() == 2
-        && (mode == cceda::domain::MeshGenerationMode::IndependentSolids
-            ? decoded.mesh->conformity == cceda::domain::MeshConformity::NonConformal
-            : decoded.mesh->conformity == cceda::domain::MeshConformity::Conformal)
+        && (conformal
+            ? decoded.mesh->conformity == cceda::domain::MeshConformity::Conformal
+                && expect(hasSharedInterface(*decoded.mesh),
+                    "conformal regions must share a single interface triangulation")
+            : decoded.mesh->conformity == cceda::domain::MeshConformity::NonConformal)
         && std::all_of(decoded.mesh->regions.begin(), decoded.mesh->regions.end(),
             [&](const cceda::domain::MeshRegion& region) {
                 return region.sourceGeometryIds.size() == 1

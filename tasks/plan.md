@@ -207,6 +207,8 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Reconcile every independent Solid to its generated surface and volume entities.
 - [x] Publish and independently validate the complete multi-region result map.
 - [x] Add task-only Fragment/Imprint for explicit conformal mode without mutating canonical geometry.
+- [x] Verify shared interface topology on touching Solids and exact source provenance on touching and overlapping Solids.
+- [x] Gate conformal interface quality using tetrahedron connectivity while retaining non-manifold edge checks.
 - [x] Run focused and full Release verification.
 - [ ] Complete desktop runtime verification from an interactive Windows session.
 

@@ -151,8 +151,11 @@
 - [x] Freeze verifiable snapshot-region geometry signatures.
 - [x] Add multi-Solid Worker and Controller RED tests.
 - [x] Reconcile and publish every independent-Solid region mapping.
-- [ ] Add explicit task-only conformal Fragment/Imprint mode.
-- [ ] Run focused, full Release, and desktop runtime verification.
+- [x] Add explicit task-only conformal Fragment/Imprint mode.
+- [x] Resolve fragment provenance using OCCT history and verify exact shared interface facets on touching boxes.
+- [x] Verify that the quality gate accepts valid conformal junctions and still flags non-manifold surface edges.
+- [x] Run focused and full Release verification.
+- [ ] Rerun desktop conformal meshing on the corrected Release build.
 
 ## Quality Coloring And Threshold Profiles
 
