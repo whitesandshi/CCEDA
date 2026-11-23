@@ -2,7 +2,7 @@
 
 Status: Draft
 Version: 0.1
-Updated: 2026-07-26
+Updated: 2026-11-23
 
 ## 1. Scope
 
@@ -11,12 +11,12 @@ metric identifiers. The evaluator consumes `MeshModel` only and MUST NOT
 depend on Qt, OCCT, Gmsh, Worker control messages, or persisted file formats.
 
 Version 0.1 computes per-element metrics and geometric validity issues.
-Threshold profiles, percentile summaries, optimization policy, and UI
+Approved surface threshold presets are defined in the quality-coloring policy
+boundary below. Percentile summaries, optimization policy, and volume metric
 color maps remain later contracts.
 
-The first quality-coloring slice defines the dependency-free policy boundary
-without selecting product thresholds. A caller supplies a named
-`MeshQualityThresholdProfile` with finite, direction-aware warning and
+The quality-coloring policy boundary is dependency-free. A caller supplies a
+named `MeshQualityThresholdProfile` with finite, direction-aware warning and
 critical boundaries. The evaluator remains unchanged and never reads this
 policy implicitly.
 
@@ -281,19 +281,33 @@ snapshot only with issue-bounded element details.
   presentation preparation, groups Triangle3 elements by band, and displays
   each non-empty band as a separate surface presentation.
 
+The approved surface presets are versioned policy inputs. They cover the
+dimensionless Triangle3 aspect ratio and angles, while leaving area to an
+explicit user threshold because area depends on model scale.
+
+| ID | Display name | Aspect ratio warning/critical | Minimum angle warning/critical | Maximum angle warning/critical |
+| --- | --- | ---: | ---: | ---: |
+| `surface-balanced/1` | Surface balanced | 2 / 4 | 30° / 20° | 120° / 150° |
+| `surface-strict/1` | Surface strict | 1.5 / 2.5 | 40° / 30° | 100° / 120° |
+
+The preset IDs and boundaries are compatibility contracts. A future change
+requires a new preset ID and preserves the existing profile semantics.
+
 ## 13. Workbench Surface Coloring
 
-- The Quality panel offers uniform surface display and the five Triangle3
-  metrics. Numeric coloring requires explicit finite warning and critical
-  boundaries ordered according to the metric direction. Fields start empty
-  and clear when switching metrics. Normal consistency uses its boolean rule.
+- The Quality panel offers uniform surface display, the five Triangle3
+  metrics, and the approved surface threshold presets. Custom thresholds are
+  selected explicitly and start empty. Selecting a preset fills thresholds for
+  the selected metric. Editing either boundary switches back to custom
+  thresholds. Area has no preset boundary. Normal consistency uses its
+  boolean rule.
 - Apply captures the selected policy and immutable committed mesh for background
   presentation preparation. Controls are disabled during preparation. Completion
   rechecks the current geometry and mesh revisions before displaying the result.
 - The applied legend identifies the metric, numeric boundaries, and the green,
   amber, red, and gray band meanings. Uniform display clears the legend.
-- Replacing accepted quality resets the coloring selection. Clearing quality
-  disables coloring and clears the legend. Preparation failure allows retry
-  while the committed mesh is current.
-- Approved preset thresholds, volume metric coloring, and desktop visual
-  acceptance remain pending. Current numeric thresholds are user-supplied.
+- Replacing accepted quality resets the coloring selection and preset.
+  Clearing quality disables coloring and clears the legend. Preparation
+  failure allows retry while the committed mesh is current.
+- Volume metric coloring and desktop visual acceptance of preset selection
+  remain pending. Current numeric thresholds may still be user-supplied.

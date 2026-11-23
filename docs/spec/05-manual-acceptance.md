@@ -152,7 +152,9 @@ Release x64 from `db4b219` and the accepted-issue navigation change, on Windows
 - **Surface coloring.** On the conformal mesh, applied minimum-angle boundaries
   of 55° (warning) and 45° (critical). The viewport showed green, amber, and
   red bands, and the legend showed green for angles at least 55° and red below
-  45°. Preset threshold profiles still require approval.
+  45°. The approved preset profiles are `surface-balanced/1` and
+  `surface-strict/1`. Desktop selection of those presets remains a follow-up
+  visual check.
 - **Accepted issue inspection.** Reopened a synthetic package based on the
   persistence test fixture with orientation warnings on triangles 101 and 102.
   Next and Previous framed the corresponding triangle and updated its element
