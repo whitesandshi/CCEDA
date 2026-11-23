@@ -46,6 +46,7 @@ private:
   class SummaryModel;
   class IssueModel;
   void createColoringControls(QVBoxLayout* layout);
+  void updateColoringThresholdFields();
   void updateColoringControls();
   void updateIssueNavigation();
 
@@ -63,6 +64,7 @@ private:
   std::unique_ptr<IssueModel> issueModel_;
   domain::MeshRevision meshRevision_ = 0;
   bool hasIssues_ = false;
+  QComboBox* coloringPreset_ = nullptr;
   QComboBox* coloringMetric_ = nullptr;
   QLineEdit* warningBoundary_ = nullptr;
   QLineEdit* criticalBoundary_ = nullptr;

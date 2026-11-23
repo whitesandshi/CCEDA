@@ -207,12 +207,19 @@ int main(int argc, char* argv[])
 
   panel.clearQuality();
   auto* metric = panel.findChild<QComboBox*>("qualityColorMetric");
+  auto* preset = panel.findChild<QComboBox*>("qualityColorPreset");
   auto* warning = panel.findChild<QLineEdit*>("qualityWarningBoundary");
   auto* critical = panel.findChild<QLineEdit*>("qualityCriticalBoundary");
   auto* apply = panel.findChild<QPushButton*>("applyQualityColors");
   auto* legend = panel.findChild<QLabel*>("qualityColorLegend");
-  expect(metric && warning && critical && apply && legend, "color controls exist");
-  if (!metric || !warning || !critical || !apply || !legend) { return EXIT_FAILURE; }
+  expect(metric && preset && warning && critical && apply && legend,
+    "color controls exist");
+  if (!metric || !preset || !warning || !critical || !apply || !legend)
+  {
+    return EXIT_FAILURE;
+  }
+  expect(preset->findData("surface-balanced/1") >= 0,
+    "approved surface presets are available in the quality panel");
   expect(!apply->isEnabled(), "empty quality cannot request colors");
   panel.showQuality(cleanQuality);
   panel.setColoringAvailable(true);
@@ -221,6 +228,11 @@ int main(int argc, char* argv[])
   warning->setText("20");
   critical->setText("10");
   expect(apply->isEnabled() && panel.coloringRequest().has_value(), "ordered thresholds enable coloring");
+  preset->setCurrentIndex(preset->findData("surface-balanced/1"));
+  metric->setCurrentIndex(3);
+  expect(warning->text() == "30" && critical->text() == "20"
+      && apply->isEnabled(),
+    "selecting an approved preset fills the selected metric thresholds");
   cceda::domain::MeshRevision coloringRevision = 0;
   QObject::connect(&panel, &cceda::ui::QualityInspectionPanel::coloringRequested,
     &panel, [&](auto revision) { coloringRevision = revision; });

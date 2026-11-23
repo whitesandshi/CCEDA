@@ -401,6 +401,7 @@ void QualityInspectionPanel::showQuality(
   summaryModel_->setQuality(quality);
   issueModel_->setQuality(quality);
   meshRevision_ = quality->meshRevision;
+  coloringPreset_->setCurrentIndex(0);
   coloringMetric_->setCurrentIndex(0);
   setColoringAvailable(false);
   coloringLegend_->clear();
@@ -423,6 +424,7 @@ void QualityInspectionPanel::clearQuality()
   summaryModel_->setQuality({});
   issueModel_->setQuality({});
   meshRevision_ = 0;
+  coloringPreset_->setCurrentIndex(0);
   coloringMetric_->setCurrentIndex(0);
   setColoringAvailable(false);
   coloringLegend_->clear();
