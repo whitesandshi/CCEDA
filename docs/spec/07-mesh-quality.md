@@ -309,5 +309,5 @@ requires a new preset ID and preserves the existing profile semantics.
 - Replacing accepted quality resets the coloring selection and preset.
   Clearing quality disables coloring and clears the legend. Preparation
   failure allows retry while the committed mesh is current.
-- Volume metric coloring and desktop visual acceptance of preset selection
-  remain pending. Current numeric thresholds may still be user-supplied.
+- Volume metric coloring remains a later slice. Current numeric thresholds may
+  still be user-supplied.

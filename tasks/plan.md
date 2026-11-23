@@ -220,6 +220,7 @@ recomputes. The Controller now commits a quality-valid mesh through
   - [x] Expose surface metrics, explicit user thresholds, Apply, and the applied legend.
   - [x] Verify Release build and all 24 tests with unrestricted temporary-file access.
   - [x] Verify explicit thresholds and the applied legend in the desktop workbench.
+  - [x] Verify approved preset selection and applied legend in the desktop workbench.
   - [x] Approve preset threshold profiles.
 - [x] Persist mesh settings, the current neutral mesh, and accepted quality results.
   - [x] Implement and test the versioned mesh/settings.json entry codec.

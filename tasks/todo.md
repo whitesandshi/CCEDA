@@ -166,6 +166,7 @@
 - [x] Expose surface metrics, explicit user thresholds, Apply, and the applied legend.
 - [x] Verify Release build and all 24 tests with unrestricted temporary-file access.
 - [x] Verify explicit threshold coloring and the applied legend on desktop.
+- [x] Verify approved preset selection and applied legend on desktop.
 - [x] Approve preset threshold profiles.
 
 ## Project Persistence

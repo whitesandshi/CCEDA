@@ -153,8 +153,10 @@ Release x64 from `db4b219` and the accepted-issue navigation change, on Windows
   of 55° (warning) and 45° (critical). The viewport showed green, amber, and
   red bands, and the legend showed green for angles at least 55° and red below
   45°. The approved preset profiles are `surface-balanced/1` and
-  `surface-strict/1`. Desktop selection of those presets remains a follow-up
-  visual check.
+  `surface-strict/1`. On the desktop-touching fixture, selecting Surface
+  balanced and Triangle minimum angle filled 30° warning and 20° critical
+  boundaries. Applying the preset produced the expected green, amber, red,
+  and gray legend.
 - **Accepted issue inspection.** Reopened a synthetic package based on the
   persistence test fixture with orientation warnings on triangles 101 and 102.
   Next and Previous framed the corresponding triangle and updated its element
