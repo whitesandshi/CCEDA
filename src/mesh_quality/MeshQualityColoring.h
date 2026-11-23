@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cceda::mesh_quality
@@ -30,6 +31,16 @@ struct MeshQualityThresholdProfile
   std::vector<MeshQualityThresholdEntry> entries;
 };
 
+// Approved profiles are explicit, versioned policy choices for common
+// surface-mesh review workflows. Scale-dependent area thresholds are omitted
+// so the catalog remains valid across models with different units and sizes.
+struct MeshQualityThresholdPreset
+{
+  std::string id;
+  std::string displayName;
+  MeshQualityThresholdProfile profile;
+};
+
 enum class MeshQualityBand
 {
   Good,
@@ -47,6 +58,12 @@ struct MeshQualityColor
 
 [[nodiscard]] bool validateThresholdProfile(
   const MeshQualityThresholdProfile& profile) noexcept;
+
+[[nodiscard]] const std::vector<MeshQualityThresholdPreset>&
+approvedThresholdProfiles() noexcept;
+
+[[nodiscard]] std::optional<MeshQualityThresholdProfile>
+findApprovedThresholdProfile(std::string_view id);
 
 [[nodiscard]] std::optional<MeshQualityThresholds> thresholdFor(
   const MeshQualityThresholdProfile& profile,

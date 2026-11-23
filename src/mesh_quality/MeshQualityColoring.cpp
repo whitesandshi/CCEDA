@@ -1,6 +1,7 @@
 #include "mesh_quality/MeshQualityColoring.h"
 
 #include <cmath>
+#include <string_view>
 
 namespace cceda::mesh_quality
 {
@@ -28,6 +29,51 @@ bool hasThresholdsForDirection(
   }
   return false;
 }
+}
+
+const std::vector<MeshQualityThresholdPreset>&
+approvedThresholdProfiles() noexcept
+{
+  static const std::vector<MeshQualityThresholdPreset> presets{
+    {
+      "surface-balanced/1",
+      "Surface balanced",
+      {
+        "surface-balanced/1",
+        {
+          {MeshQualityMetric::TriangleAspectRatio, {2.0, 4.0}},
+          {MeshQualityMetric::TriangleMinimumAngle, {30.0, 20.0}},
+          {MeshQualityMetric::TriangleMaximumAngle, {120.0, 150.0}},
+        },
+      },
+    },
+    {
+      "surface-strict/1",
+      "Surface strict",
+      {
+        "surface-strict/1",
+        {
+          {MeshQualityMetric::TriangleAspectRatio, {1.5, 2.5}},
+          {MeshQualityMetric::TriangleMinimumAngle, {40.0, 30.0}},
+          {MeshQualityMetric::TriangleMaximumAngle, {100.0, 120.0}},
+        },
+      },
+    },
+  };
+  return presets;
+}
+
+std::optional<MeshQualityThresholdProfile>
+findApprovedThresholdProfile(std::string_view id)
+{
+  for (const MeshQualityThresholdPreset& preset : approvedThresholdProfiles())
+  {
+    if (preset.id == id)
+    {
+      return preset.profile;
+    }
+  }
+  return std::nullopt;
 }
 
 bool validateThresholdProfile(

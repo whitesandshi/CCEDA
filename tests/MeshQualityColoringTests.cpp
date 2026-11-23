@@ -104,6 +104,32 @@ void colorsAreStable()
         == colorForBand(MeshQualityBand::Unavailable).blue,
     "unavailable band should use a neutral color");
 }
+
+void approvedPresetsAreStableAndValidated()
+{
+  using namespace cceda::mesh_quality;
+  const auto& presets = approvedThresholdProfiles();
+  expect(presets.size() >= 2,
+    "the approved catalog should contain multiple named profiles");
+  for (const MeshQualityThresholdPreset& preset : presets)
+  {
+    expect(!preset.id.empty(), "approved profiles should have stable IDs");
+    expect(!preset.displayName.empty(),
+      "approved profiles should have display names");
+    expect(validateThresholdProfile(preset.profile),
+      "every approved profile should pass threshold validation");
+    expect(preset.profile.id == preset.id,
+      "profile IDs should match their catalog IDs");
+  }
+
+  const auto balanced = findApprovedThresholdProfile("surface-balanced/1");
+  expect(balanced.has_value(), "the balanced approved profile should be findable");
+  expect(balanced && thresholdFor(
+      *balanced, MeshQualityMetric::TriangleMinimumAngle)->warningBoundary == 30.0,
+    "the balanced profile should freeze its minimum-angle warning boundary");
+  expect(!findApprovedThresholdProfile("unknown").has_value(),
+    "unknown approved profile IDs should fail closed");
+}
 }
 
 int main()
@@ -111,6 +137,7 @@ int main()
   validatesExplicitDirectionAwareThresholds();
   failsClosedForInvalidOrMissingPolicy();
   colorsAreStable();
+  approvedPresetsAreStableAndValidated();
   if (failures == 0)
   {
     std::cout << "All mesh quality coloring tests passed.\n";
