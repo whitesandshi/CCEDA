@@ -1,13 +1,28 @@
 #include "geometry/IGeometryService.h"
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryService.h"
+#include "geometry/OccXcafHelpers.h"
 
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
+#include <TDocStd_Application.hxx>
+#include <TDocStd_Document.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
+#include <UnitsMethods.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <gp.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <unordered_map>
@@ -237,6 +252,117 @@ int main(int argc, char** argv)
   {
     std::cerr << "A surface-only STEP model must remain inspectable.\n";
     return 1;
+  }
+
+  // Verify single-pass indexing, rigid-instance analysis caching, assembly bottom-up roll-up,
+  // and mixed valid/invalid Solid derivation on a multi-instance XCAF assembly.
+  {
+    const occ::handle<TDocStd_Document> xcafDoc = new TDocStd_Document("BinXCAF");
+    xcafDoc->Open(new TDocStd_Application());
+    XCAFDoc_DocumentTool::Set(xcafDoc->Main());
+    XCAFDoc_DocumentTool::SetLengthUnit(xcafDoc, 1.0, UnitsMethods_LengthUnit_Millimeter);
+    const occ::handle<XCAFDoc_ShapeTool> shapeTool =
+      XCAFDoc_DocumentTool::ShapeTool(xcafDoc->Main());
+
+    const TopoDS_Shape boxShape = BRepPrimAPI_MakeBox(2.0, 3.0, 4.0).Shape();
+    const TDF_Label boxDef = shapeTool->AddShape(boxShape, false);
+
+    // Build an invalid Solid (single-face open shell) to confirm non-valid derivation.
+    const TopoDS_Shape boxFace = TopExp_Explorer(boxShape, TopAbs_FACE).Current();
+    BRep_Builder builder;
+    TopoDS_Shell openShell;
+    builder.MakeShell(openShell);
+    builder.Add(openShell, boxFace);
+    TopoDS_Solid openSolid;
+    builder.MakeSolid(openSolid);
+    builder.Add(openSolid, openShell);
+    const TDF_Label badDef = shapeTool->AddShape(openSolid, false);
+
+    const TDF_Label rootAsm = shapeTool->NewShape();
+    constexpr int kBoxInstances = 25;
+    for (int i = 0; i < kBoxInstances; ++i)
+    {
+      gp_Trsf trsf;
+      trsf.SetTranslation(gp_Vec(static_cast<double>(i) * 5.0, 0.0, 0.0));
+      shapeTool->AddComponent(rootAsm, boxDef, TopLoc_Location(trsf));
+    }
+    gp_Trsf badTrsf;
+    badTrsf.SetTranslation(gp_Vec(0.0, 20.0, 0.0));
+    shapeTool->AddComponent(rootAsm, badDef, TopLoc_Location(badTrsf));
+    shapeTool->UpdateAssemblies();
+
+    const auto prepared = cceda::geometry::describeOccXcafDocument(
+      xcafDoc, 11, "multi_instance_assembly.step");
+    if (!prepared)
+    {
+      std::cerr << "Failed to describe multi-instance XCAF assembly.\n";
+      return 1;
+    }
+
+    const auto& doc = prepared->document;
+    const TopologySummary asmSummary = summarizeTopology(doc);
+    const std::size_t expectedSolids = static_cast<std::size_t>(kBoxInstances + 1);
+    const std::size_t expectedFaces = static_cast<std::size_t>(kBoxInstances * 6 + 1);
+    const std::size_t expectedEdges = static_cast<std::size_t>(kBoxInstances * 12 + 4);
+    const std::size_t expectedVertices = static_cast<std::size_t>(kBoxInstances * 8 + 4);
+
+    if (!asmSummary.uniqueIds || doc.solidCount != expectedSolids
+        || doc.faceCount != expectedFaces || doc.edgeCount != expectedEdges
+        || doc.vertexCount != expectedVertices
+        || asmSummary.solids != expectedSolids || asmSummary.faces != expectedFaces
+        || asmSummary.edges != expectedEdges || asmSummary.vertices != expectedVertices
+        || !asmSummary.faceParentsAreSolids || !asmSummary.edgeParentsAreFaces
+        || !asmSummary.vertexParentsAreEdges)
+    {
+      std::cerr << "Single-pass multi-instance assembly topology counts or parent links mismatch.\n";
+      return 1;
+    }
+
+    std::size_t validSolids = 0;
+    std::size_t invalidSolids = 0;
+    bool rootAssemblyChecked = false;
+    for (const auto& e : doc.entities)
+    {
+      if (e.kind == cceda::domain::GeometryKind::Assembly && e.parentId.empty())
+      {
+        rootAssemblyChecked = true;
+        if (e.solidCount != expectedSolids || e.faceCount != expectedFaces
+            || e.edgeCount != expectedEdges || e.vertexCount != expectedVertices
+            || e.valid)
+        {
+          std::cerr << "Root assembly roll-up must aggregate counts and reflect invalid child.\n";
+          return 1;
+        }
+      }
+      else if (e.kind == cceda::domain::GeometryKind::Solid)
+      {
+        if (e.valid)
+        {
+          ++validSolids;
+          if (!e.meshable || e.faceCount != 6 || e.edgeCount != 12 || e.vertexCount != 8
+              || std::abs(e.volume - 24.0) > 1.0e-6)
+          {
+            std::cerr << "Valid box Solid instance counts or cached volume mismatch.\n";
+            return 1;
+          }
+        }
+        else
+        {
+          ++invalidSolids;
+          if (e.meshable || e.faceCount != 1 || e.edgeCount != 4 || e.vertexCount != 4)
+          {
+            std::cerr << "Invalid open-shell Solid counts or meshable flag mismatch.\n";
+            return 1;
+          }
+        }
+      }
+    }
+    if (!rootAssemblyChecked || validSolids != static_cast<std::size_t>(kBoxInstances)
+        || invalidSolids != 1)
+    {
+      std::cerr << "Multi-instance assembly valid/invalid Solid counts mismatch.\n";
+      return 1;
+    }
   }
 
   std::cout << "Imported " << result.document.solidCount << " solid(s), "

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "GeometryTreeModel.h"
 #include "GeometryValidationPanel.h"
 #include "MeshingTaskPanel.h"
 #include "QualityInspectionPanel.h"
@@ -22,7 +23,6 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressDialog>
-#include <QStandardItemModel>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
@@ -32,7 +32,6 @@
 #include <QTreeView>
 
 #include <filesystem>
-#include <unordered_map>
 #include <utility>
 namespace
 {
@@ -456,8 +455,7 @@ void MainWindow::createDocks(
   modelTree_->setAlternatingRowColors(true);
   modelTree_->setUniformRowHeights(true);
   modelTree_->setSelectionBehavior(QAbstractItemView::SelectRows);
-  model_ = new QStandardItemModel(modelTree_);
-  model_->setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Topology")});
+  model_ = new GeometryTreeModel(modelTree_);
   modelTree_->setModel(model_);
   modelTree_->header()->setStretchLastSection(false);
   modelTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -608,35 +606,7 @@ void MainWindow::importFinished()
 
 void MainWindow::populateModel(const domain::GeometryDocument& document)
 {
-  model_->clear();
-  model_->setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Topology")});
-  std::unordered_map<std::string, QStandardItem*> itemsById;
-
-  for (std::size_t index = 0; index < document.entities.size(); ++index)
-  {
-    const domain::GeometryEntity& entity = document.entities[index];
-    auto* nameItem = new QStandardItem(QString::fromUtf8(entity.name.c_str()));
-    nameItem->setEditable(false);
-    nameItem->setData(static_cast<int>(index), Qt::UserRole);
-    nameItem->setData(QString::fromStdString(entity.id), Qt::UserRole + 1);
-    auto* typeItem = new QStandardItem(kindName(entity.kind));
-    typeItem->setEditable(false);
-    auto* topologyItem =
-        new QStandardItem(tr("%1 F / %2 E").arg(entity.faceCount).arg(entity.edgeCount));
-    topologyItem->setEditable(false);
-    QList<QStandardItem*> row{nameItem, typeItem, topologyItem};
-
-    const auto parent = itemsById.find(entity.parentId);
-    if (!entity.parentId.empty() && parent != itemsById.end())
-    {
-      parent->second->appendRow(row);
-    }
-    else
-    {
-      model_->appendRow(row);
-    }
-    itemsById.emplace(entity.id, nameItem);
-  }
+  model_->setDocument(document);
   modelTree_->expandToDepth(1);
 }
 
@@ -740,16 +710,14 @@ void MainWindow::selectTreeGeometryId(const QString& geometryId)
   {
     return;
   }
-  const auto matches = model_->match(model_->index(0, 0), Qt::UserRole + 1,
-    geometryId, 1, Qt::MatchExactly | Qt::MatchRecursive);
-  if (matches.isEmpty())
+  const QModelIndex index = model_->indexForGeometryId(geometryId);
+  if (!index.isValid())
   {
     return;
   }
-  const auto index = matches.front();
   if (modelTree_->currentIndex().siblingAtColumn(0) == index)
   {
-    showEntity(index.data(Qt::UserRole).toInt());
+    showEntity(index.data(GeometryTreeModel::EntityIndexRole).toInt());
   }
   else
   {
@@ -764,17 +732,15 @@ void MainWindow::locateSolid(domain::GeometryRevision revision, const std::strin
   {
     return;
   }
-  const auto matches = model_->match(model_->index(0, 0), Qt::UserRole + 1,
-    QString::fromStdString(targetId), 1, Qt::MatchExactly | Qt::MatchRecursive);
-  if (matches.isEmpty())
+  const QModelIndex index = model_->indexForGeometryId(targetId);
+  if (!index.isValid())
   {
     return;
   }
   meshSurfaceAction_->setChecked(false);
-  const auto index = matches.front();
   if (modelTree_->currentIndex().siblingAtColumn(0) == index)
   {
-    showEntity(index.data(Qt::UserRole).toInt());
+    showEntity(index.data(GeometryTreeModel::EntityIndexRole).toInt());
   }
   else
   {

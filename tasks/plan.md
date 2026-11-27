@@ -376,9 +376,9 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 41: Large-Assembly CAD Import, Lazy Model Tree, And Pairwise Validation Scaling
 
-- [ ] Remove redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`; derive validity from Part/Solid-level checks and single-pass topology indexing.
-- [ ] Replace eager `QStandardItemModel` population of all subshapes and recursive `model_->match(..., Qt::MatchRecursive)` lookups in `MainWindow.cpp` with a lazy-expanding `QAbstractItemModel` and an `O(1)` `GeometryId` lookup table.
-- [ ] Optimize `OccGeometryValidationService::checkSolidPairs` broad-phase and touching-interface checks so multi-hundred-solid BGA/package assemblies avoid serial `BRepAlgoAPI_Common` boolean bottlenecks on clean touching interfaces.
+- [x] Remove redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`; derive validity from Part/Solid-level checks and single-pass topology indexing.
+- [x] Replace eager `QStandardItemModel` population of all subshapes and recursive `model_->match(..., Qt::MatchRecursive)` lookups in `MainWindow.cpp` with a lazy-expanding `QAbstractItemModel` and an `O(1)` `GeometryId` lookup table.
+- [x] Optimize `OccGeometryValidationService::checkSolidPairs` broad-phase and touching-interface checks so multi-hundred-solid BGA/package assemblies avoid serial `BRepAlgoAPI_Common` boolean bottlenecks on clean touching interfaces.
 
 ### Phase 42: Gmsh SDK Worker Adapter, Exact Provenance, And True Independent-Solid Meshing
 

@@ -21,7 +21,6 @@ class QCloseEvent;
 class QDockWidget;
 class QPlainTextEdit;
 class QProgressDialog;
-class QStandardItemModel;
 class QTableWidget;
 class QTabWidget;
 class QTemporaryDir;
@@ -37,6 +36,7 @@ class IGeometryValidationService;
 namespace cceda::ui
 {
 class OccViewportWidget;
+class GeometryTreeModel;
 class GeometryValidationPanel;
 class MeshingTaskPanel;
 class QualityInspectionPanel;
@@ -149,7 +149,7 @@ private:
   QDockWidget* propertiesDock_ = nullptr;
   QDockWidget* outputDock_ = nullptr;
   QTreeView* modelTree_ = nullptr;
-  QStandardItemModel* model_ = nullptr;
+  GeometryTreeModel* model_ = nullptr;
   QTableWidget* properties_ = nullptr;
   MeshingTaskPanel* meshingPanel_ = nullptr;
   QualityInspectionPanel* qualityPanel_ = nullptr;

@@ -15,9 +15,9 @@
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Application.hxx>
 #include <TopAbs_ShapeEnum.hxx>
-#include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <UnitsMethods.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
@@ -25,22 +25,348 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 
 namespace cceda::geometry
 {
 namespace
 {
-using ShapeAncestors = NCollection_IndexedDataMap<TopoDS_Shape,
-  NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
 using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
-std::size_t uniqueSubshapeCount(const TopoDS_Shape& shape, TopAbs_ShapeEnum kind)
+struct PartTopologyIndex
 {
-  ShapeMap shapes;
-  TopExp::MapShapes(shape, kind, shapes);
-  return static_cast<std::size_t>(shapes.Extent());
+  ShapeMap solids;
+  ShapeMap shells;
+  ShapeMap faces;
+  ShapeMap wires;
+  ShapeMap edges;
+  ShapeMap vertices;
+
+  // 1-based indices into parent ShapeMaps (0 means fallback to owning Part).
+  std::vector<int> shellParentSolid{0};
+  std::vector<int> faceParentSolid{0};
+  std::vector<int> wireParentFace{0};
+  std::vector<int> edgeParentFace{0};
+  std::vector<int> vertexParentEdge{0};
+
+  // Direct child adjacency lists (1-based) for single-pass unique subshape counting.
+  std::vector<std::vector<int>> solidShells{{}};
+  std::vector<std::vector<int>> solidDirectFaces{{}};
+  std::vector<std::vector<int>> solidDirectEdges{{}};
+  std::vector<std::vector<int>> solidDirectVertices{{}};
+
+  std::vector<std::vector<int>> shellFaces{{}};
+  std::vector<std::vector<int>> shellDirectEdges{{}};
+  std::vector<std::vector<int>> shellDirectVertices{{}};
+
+  std::vector<std::vector<int>> faceWires{{}};
+  std::vector<std::vector<int>> faceDirectEdges{{}};
+  std::vector<std::vector<int>> faceDirectVertices{{}};
+
+  std::vector<std::vector<int>> wireEdges{{}};
+  std::vector<std::vector<int>> wireDirectVertices{{}};
+
+  std::vector<std::vector<int>> edgeVertices{{}};
+};
+
+void collectTopologyRecursive(const TopoDS_Shape& shape,
+                              int curSolid,
+                              int curShell,
+                              int curFace,
+                              int curWire,
+                              int curEdge,
+                              PartTopologyIndex& out)
+{
+  if (shape.IsNull())
+  {
+    return;
+  }
+
+  switch (shape.ShapeType())
+  {
+  case TopAbs_COMPOUND:
+  case TopAbs_COMPSOLID:
+    for (TopoDS_Iterator it(shape); it.More(); it.Next())
+    {
+      collectTopologyRecursive(it.Value(), curSolid, curShell, curFace, curWire, curEdge, out);
+    }
+    return;
+
+  case TopAbs_SOLID:
+  {
+    int idx = out.solids.FindIndex(shape);
+    const bool isNew = (idx == 0);
+    if (isNew)
+    {
+      idx = out.solids.Add(shape);
+      out.solidShells.emplace_back();
+      out.solidDirectFaces.emplace_back();
+      out.solidDirectEdges.emplace_back();
+      out.solidDirectVertices.emplace_back();
+      for (TopoDS_Iterator it(shape); it.More(); it.Next())
+      {
+        collectTopologyRecursive(it.Value(), idx, 0, 0, 0, 0, out);
+      }
+    }
+    return;
+  }
+
+  case TopAbs_SHELL:
+  {
+    int idx = out.shells.FindIndex(shape);
+    const bool isNew = (idx == 0);
+    if (isNew)
+    {
+      idx = out.shells.Add(shape);
+      out.shellParentSolid.push_back(0);
+      out.shellFaces.emplace_back();
+      out.shellDirectEdges.emplace_back();
+      out.shellDirectVertices.emplace_back();
+    }
+    if (curSolid > 0)
+    {
+      if (out.shellParentSolid[static_cast<std::size_t>(idx)] == 0)
+      {
+        out.shellParentSolid[static_cast<std::size_t>(idx)] = curSolid;
+      }
+      out.solidShells[static_cast<std::size_t>(curSolid)].push_back(idx);
+      if (!isNew)
+      {
+        for (int faceIdx : out.shellFaces[static_cast<std::size_t>(idx)])
+        {
+          if (out.faceParentSolid[static_cast<std::size_t>(faceIdx)] == 0)
+          {
+            out.faceParentSolid[static_cast<std::size_t>(faceIdx)] = curSolid;
+          }
+        }
+      }
+    }
+    if (isNew)
+    {
+      for (TopoDS_Iterator it(shape); it.More(); it.Next())
+      {
+        collectTopologyRecursive(it.Value(), curSolid, idx, 0, 0, 0, out);
+      }
+    }
+    return;
+  }
+
+  case TopAbs_FACE:
+  {
+    int idx = out.faces.FindIndex(shape);
+    const bool isNew = (idx == 0);
+    if (isNew)
+    {
+      idx = out.faces.Add(shape);
+      out.faceParentSolid.push_back(0);
+      out.faceWires.emplace_back();
+      out.faceDirectEdges.emplace_back();
+      out.faceDirectVertices.emplace_back();
+    }
+    if (curSolid > 0 && out.faceParentSolid[static_cast<std::size_t>(idx)] == 0)
+    {
+      out.faceParentSolid[static_cast<std::size_t>(idx)] = curSolid;
+    }
+    if (curShell > 0)
+    {
+      out.shellFaces[static_cast<std::size_t>(curShell)].push_back(idx);
+    }
+    else if (curSolid > 0)
+    {
+      out.solidDirectFaces[static_cast<std::size_t>(curSolid)].push_back(idx);
+    }
+    if (isNew)
+    {
+      for (TopoDS_Iterator it(shape); it.More(); it.Next())
+      {
+        collectTopologyRecursive(it.Value(), curSolid, curShell, idx, 0, 0, out);
+      }
+    }
+    return;
+  }
+
+  case TopAbs_WIRE:
+  {
+    int idx = out.wires.FindIndex(shape);
+    const bool isNew = (idx == 0);
+    if (isNew)
+    {
+      idx = out.wires.Add(shape);
+      out.wireParentFace.push_back(0);
+      out.wireEdges.emplace_back();
+      out.wireDirectVertices.emplace_back();
+    }
+    if (curFace > 0)
+    {
+      if (out.wireParentFace[static_cast<std::size_t>(idx)] == 0)
+      {
+        out.wireParentFace[static_cast<std::size_t>(idx)] = curFace;
+      }
+      out.faceWires[static_cast<std::size_t>(curFace)].push_back(idx);
+      if (!isNew)
+      {
+        for (int edgeIdx : out.wireEdges[static_cast<std::size_t>(idx)])
+        {
+          if (out.edgeParentFace[static_cast<std::size_t>(edgeIdx)] == 0)
+          {
+            out.edgeParentFace[static_cast<std::size_t>(edgeIdx)] = curFace;
+          }
+        }
+      }
+    }
+    if (isNew)
+    {
+      for (TopoDS_Iterator it(shape); it.More(); it.Next())
+      {
+        collectTopologyRecursive(it.Value(), curSolid, curShell, curFace, idx, 0, out);
+      }
+    }
+    return;
+  }
+
+  case TopAbs_EDGE:
+  {
+    int idx = out.edges.FindIndex(shape);
+    const bool isNew = (idx == 0);
+    if (isNew)
+    {
+      idx = out.edges.Add(shape);
+      out.edgeParentFace.push_back(0);
+      out.edgeVertices.emplace_back();
+    }
+    if (curFace > 0 && out.edgeParentFace[static_cast<std::size_t>(idx)] == 0)
+    {
+      out.edgeParentFace[static_cast<std::size_t>(idx)] = curFace;
+    }
+    if (curWire > 0)
+    {
+      out.wireEdges[static_cast<std::size_t>(curWire)].push_back(idx);
+    }
+    else if (curFace > 0)
+    {
+      out.faceDirectEdges[static_cast<std::size_t>(curFace)].push_back(idx);
+    }
+    else if (curShell > 0)
+    {
+      out.shellDirectEdges[static_cast<std::size_t>(curShell)].push_back(idx);
+    }
+    else if (curSolid > 0)
+    {
+      out.solidDirectEdges[static_cast<std::size_t>(curSolid)].push_back(idx);
+    }
+    if (isNew)
+    {
+      for (TopoDS_Iterator it(shape); it.More(); it.Next())
+      {
+        collectTopologyRecursive(it.Value(), curSolid, curShell, curFace, curWire, idx, out);
+      }
+    }
+    return;
+  }
+
+  case TopAbs_VERTEX:
+  {
+    int idx = out.vertices.FindIndex(shape);
+    if (idx == 0)
+    {
+      idx = out.vertices.Add(shape);
+      out.vertexParentEdge.push_back(0);
+    }
+    if (curEdge > 0)
+    {
+      if (out.vertexParentEdge[static_cast<std::size_t>(idx)] == 0)
+      {
+        out.vertexParentEdge[static_cast<std::size_t>(idx)] = curEdge;
+      }
+      out.edgeVertices[static_cast<std::size_t>(curEdge)].push_back(idx);
+    }
+    else if (curWire > 0)
+    {
+      out.wireDirectVertices[static_cast<std::size_t>(curWire)].push_back(idx);
+    }
+    else if (curFace > 0)
+    {
+      out.faceDirectVertices[static_cast<std::size_t>(curFace)].push_back(idx);
+    }
+    else if (curShell > 0)
+    {
+      out.shellDirectVertices[static_cast<std::size_t>(curShell)].push_back(idx);
+    }
+    else if (curSolid > 0)
+    {
+      out.solidDirectVertices[static_cast<std::size_t>(curSolid)].push_back(idx);
+    }
+    return;
+  }
+
+  default:
+    return;
+  }
+}
+
+struct PartAnalysisSummary
+{
+  bool partValid = false;
+  double partVolume = 0.0;
+  std::vector<double> solidVolumes;
+  // Populated only when !partValid (1-based indexing matching PartTopologyIndex).
+  std::vector<std::uint8_t> solidValid;
+  std::vector<std::uint8_t> shellValid;
+  std::vector<std::uint8_t> faceValid;
+  std::vector<std::uint8_t> wireValid;
+  std::vector<std::uint8_t> edgeValid;
+  std::vector<std::uint8_t> vertexValid;
+};
+
+PartAnalysisSummary analyzePartShape(const TopoDS_Shape& shape,
+                                     const PartTopologyIndex& topo)
+{
+  PartAnalysisSummary summary;
+  BRepCheck_Analyzer analyzer(shape);
+  summary.partValid = analyzer.IsValid();
+
+  if (!summary.partValid)
+  {
+    auto fillValid = [&analyzer](const ShapeMap& map, std::vector<std::uint8_t>& flags) {
+      flags.resize(static_cast<std::size_t>(map.Extent()) + 1, 1);
+      for (int i = 1; i <= map.Extent(); ++i)
+      {
+        flags[static_cast<std::size_t>(i)] = analyzer.IsValid(map.FindKey(i)) ? 1 : 0;
+      }
+    };
+    fillValid(topo.solids, summary.solidValid);
+    fillValid(topo.shells, summary.shellValid);
+    fillValid(topo.faces, summary.faceValid);
+    fillValid(topo.wires, summary.wireValid);
+    fillValid(topo.edges, summary.edgeValid);
+    fillValid(topo.vertices, summary.vertexValid);
+  }
+
+  summary.solidVolumes.resize(static_cast<std::size_t>(topo.solids.Extent()) + 1, 0.0);
+  double signedTotalVolume = 0.0;
+  for (int i = 1; i <= topo.solids.Extent(); ++i)
+  {
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(topo.solids.FindKey(i), properties);
+    const double mass = properties.Mass();
+    signedTotalVolume += mass;
+    summary.solidVolumes[static_cast<std::size_t>(i)] = std::abs(mass);
+  }
+  summary.partVolume = std::abs(signedTotalVolume);
+  return summary;
+}
+
+bool isRigidDirectLocation(const TopLoc_Location& loc)
+{
+  if (loc.IsIdentity())
+  {
+    return true;
+  }
+  const gp_Trsf& trsf = loc.Transformation();
+  return !trsf.IsNegative() && std::abs(trsf.ScaleFactor() - 1.0) <= 1.0e-12;
 }
 
 std::string labelName(const TDF_Label& label)
@@ -71,29 +397,17 @@ std::string nodeName(const XCAFPrs_DocumentNode& node, std::size_t index)
   return name;
 }
 
-domain::GeometryEntity makeEntity(const XCAFPrs_DocumentNode& node,
-                                  const TopoDS_Shape& shape,
-                                  const std::string& parentId,
-                                  std::size_t index)
+domain::GeometryEntity makeNodeEntity(const XCAFPrs_DocumentNode& node,
+                                      const std::string& parentId,
+                                      std::size_t index)
 {
   domain::GeometryEntity entity;
   entity.id = node.Id.ToCString();
   entity.parentId = parentId;
   entity.name = nodeName(node, index);
-  entity.solidCount = uniqueSubshapeCount(shape, TopAbs_SOLID);
-  entity.faceCount = uniqueSubshapeCount(shape, TopAbs_FACE);
-  entity.edgeCount = uniqueSubshapeCount(shape, TopAbs_EDGE);
-  entity.vertexCount = uniqueSubshapeCount(shape, TopAbs_VERTEX);
   entity.kind = node.IsAssembly ? domain::GeometryKind::Assembly : domain::GeometryKind::Part;
-  entity.valid = !shape.IsNull() && BRepCheck_Analyzer(shape).IsValid();
+  entity.valid = false;
   entity.meshable = false;
-
-  if (entity.solidCount > 0)
-  {
-    GProp_GProps properties;
-    BRepGProp::VolumeProperties(shape, properties);
-    entity.volume = std::abs(properties.Mass());
-  }
 
   if (node.Style.IsSetColorSurf())
   {
@@ -109,174 +423,340 @@ std::string topologyId(domain::GeometryRevision revision,
                        const char* kind,
                        int index)
 {
-  return "geometry/" + std::to_string(revision) + "/" + ownerId + "/"
-    + kind + "/" + std::to_string(index);
-}
-
-domain::GeometryEntity makeTopologyEntity(const TopoDS_Shape& shape,
-                                          domain::GeometryKind kind,
-                                          std::string id,
-                                          std::string parentId,
-                                          std::string name,
-                                          const domain::GeometryColor& color)
-{
-  domain::GeometryEntity entity;
-  entity.id = std::move(id);
-  entity.parentId = std::move(parentId);
-  entity.name = std::move(name);
-  entity.kind = kind;
-  entity.color = color;
-  entity.solidCount = uniqueSubshapeCount(shape, TopAbs_SOLID);
-  entity.faceCount = uniqueSubshapeCount(shape, TopAbs_FACE);
-  entity.edgeCount = uniqueSubshapeCount(shape, TopAbs_EDGE);
-  entity.vertexCount = uniqueSubshapeCount(shape, TopAbs_VERTEX);
-  entity.valid = BRepCheck_Analyzer(shape).IsValid();
-  entity.meshable = kind == domain::GeometryKind::Solid && entity.valid;
-  if (kind == domain::GeometryKind::Solid)
-  {
-    GProp_GProps properties;
-    BRepGProp::VolumeProperties(shape, properties);
-    entity.volume = std::abs(properties.Mass());
-  }
-  return entity;
-}
-
-std::string firstAncestorId(const TopoDS_Shape& shape,
-                            const ShapeAncestors& ancestors,
-                            const ShapeMap& parentShapes,
-                            const std::vector<std::string>& parentIds,
-                            const std::string& fallback)
-{
-  if (!ancestors.Contains(shape))
-  {
-    return fallback;
-  }
-  const NCollection_List<TopoDS_Shape>& candidates = ancestors.FindFromKey(shape);
-  if (candidates.IsEmpty())
-  {
-    return fallback;
-  }
-  const int parentIndex = parentShapes.FindIndex(candidates.First());
-  return parentIndex > 0 ? parentIds[static_cast<std::size_t>(parentIndex)] : fallback;
+  std::string id;
+  id.reserve(ownerId.size() + 32);
+  id.append("geometry/");
+  id.append(std::to_string(revision));
+  id.push_back('/');
+  id.append(ownerId);
+  id.push_back('/');
+  id.append(kind);
+  id.push_back('/');
+  id.append(std::to_string(index));
+  return id;
 }
 
 void appendTopologyEntities(domain::GeometryDocument& document,
                             const domain::GeometryEntity& owner,
-                            const TopoDS_Shape& shape,
+                            const PartTopologyIndex& topo,
+                            const PartAnalysisSummary& analysis,
                             std::unordered_map<std::string, TopoDS_Shape>& topologyShapes)
 {
-  ShapeMap solids;
-  ShapeMap shells;
-  ShapeMap faces;
-  ShapeMap wires;
-  ShapeMap edges;
-  ShapeMap vertices;
-  TopExp::MapShapes(shape, TopAbs_SOLID, solids);
-  TopExp::MapShapes(shape, TopAbs_SHELL, shells);
-  TopExp::MapShapes(shape, TopAbs_FACE, faces);
-  TopExp::MapShapes(shape, TopAbs_WIRE, wires);
-  TopExp::MapShapes(shape, TopAbs_EDGE, edges);
-  TopExp::MapShapes(shape, TopAbs_VERTEX, vertices);
+  const std::size_t nSolids = static_cast<std::size_t>(topo.solids.Extent());
+  const std::size_t nShells = static_cast<std::size_t>(topo.shells.Extent());
+  const std::size_t nFaces = static_cast<std::size_t>(topo.faces.Extent());
+  const std::size_t nWires = static_cast<std::size_t>(topo.wires.Extent());
+  const std::size_t nEdges = static_cast<std::size_t>(topo.edges.Extent());
+  const std::size_t nVertices = static_cast<std::size_t>(topo.vertices.Extent());
 
-  std::vector<std::string> solidIds(static_cast<std::size_t>(solids.Extent()) + 1);
-  for (int index = 1; index <= solids.Extent(); ++index)
+  const std::size_t totalNew = nSolids + nShells + nFaces + nWires + nEdges + nVertices;
+  document.entities.reserve(document.entities.size() + totalNew);
+  topologyShapes.reserve(topologyShapes.size() + totalNew);
+
+  // Generation-stamped scratch arrays for O(subshapes) exact unique counts without hash maps.
+  std::vector<std::uint32_t> faceStamp(nFaces + 1, 0);
+  std::vector<std::uint32_t> edgeStamp(nEdges + 1, 0);
+  std::vector<std::uint32_t> vertexStamp(nVertices + 1, 0);
+  std::uint32_t fGen = 0;
+  std::uint32_t eGen = 0;
+  std::uint32_t vGen = 0;
+
+  auto nextGen = [](std::uint32_t& gen, std::vector<std::uint32_t>& stamps) {
+    if (++gen == 0)
+    {
+      std::fill(stamps.begin(), stamps.end(), 0);
+      gen = 1;
+    }
+  };
+
+  auto markEdge = [&](int edgeIdx, std::size_t& eCount, std::size_t& vCount) {
+    if (edgeStamp[static_cast<std::size_t>(edgeIdx)] != eGen)
+    {
+      edgeStamp[static_cast<std::size_t>(edgeIdx)] = eGen;
+      ++eCount;
+      for (int vIdx : topo.edgeVertices[static_cast<std::size_t>(edgeIdx)])
+      {
+        if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+        {
+          vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+          ++vCount;
+        }
+      }
+    }
+  };
+
+  auto markWire = [&](int wireIdx, std::size_t& eCount, std::size_t& vCount) {
+    for (int edgeIdx : topo.wireEdges[static_cast<std::size_t>(wireIdx)])
+    {
+      markEdge(edgeIdx, eCount, vCount);
+    }
+    for (int vIdx : topo.wireDirectVertices[static_cast<std::size_t>(wireIdx)])
+    {
+      if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+      {
+        vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+        ++vCount;
+      }
+    }
+  };
+
+  auto markFace = [&](int faceIdx, std::size_t& fCount, std::size_t& eCount, std::size_t& vCount) {
+    if (faceStamp[static_cast<std::size_t>(faceIdx)] != fGen)
+    {
+      faceStamp[static_cast<std::size_t>(faceIdx)] = fGen;
+      ++fCount;
+      for (int wireIdx : topo.faceWires[static_cast<std::size_t>(faceIdx)])
+      {
+        markWire(wireIdx, eCount, vCount);
+      }
+      for (int edgeIdx : topo.faceDirectEdges[static_cast<std::size_t>(faceIdx)])
+      {
+        markEdge(edgeIdx, eCount, vCount);
+      }
+      for (int vIdx : topo.faceDirectVertices[static_cast<std::size_t>(faceIdx)])
+      {
+        if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+        {
+          vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+          ++vCount;
+        }
+      }
+    }
+  };
+
+  auto isSubshapeValid = [&](const std::vector<std::uint8_t>& flags, int index) -> bool {
+    return analysis.partValid
+      || (static_cast<std::size_t>(index) < flags.size()
+          && flags[static_cast<std::size_t>(index)] != 0);
+  };
+
+  std::vector<std::string> solidIds(nSolids + 1);
+  for (int index = 1; index <= topo.solids.Extent(); ++index)
   {
-    const TopoDS_Shape& solid = solids.FindKey(index);
-    solidIds[static_cast<std::size_t>(index)] =
-      topologyId(document.revision, owner.id, "solid", index);
-    topologyShapes.emplace(solidIds[static_cast<std::size_t>(index)], solid);
-    document.entities.push_back(makeTopologyEntity(
-      solid,
-      domain::GeometryKind::Solid,
-      solidIds[static_cast<std::size_t>(index)],
-      owner.id,
-      "Solid " + std::to_string(index),
-      owner.color));
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& solid = topo.solids.FindKey(index);
+    solidIds[idx] = topologyId(document.revision, owner.id, "solid", index);
+    topologyShapes.emplace(solidIds[idx], solid);
+
+    nextGen(fGen, faceStamp);
+    nextGen(eGen, edgeStamp);
+    nextGen(vGen, vertexStamp);
+    std::size_t fCount = 0;
+    std::size_t eCount = 0;
+    std::size_t vCount = 0;
+    for (int shellIdx : topo.solidShells[idx])
+    {
+      for (int faceIdx : topo.shellFaces[static_cast<std::size_t>(shellIdx)])
+      {
+        markFace(faceIdx, fCount, eCount, vCount);
+      }
+      for (int edgeIdx : topo.shellDirectEdges[static_cast<std::size_t>(shellIdx)])
+      {
+        markEdge(edgeIdx, eCount, vCount);
+      }
+      for (int vIdx : topo.shellDirectVertices[static_cast<std::size_t>(shellIdx)])
+      {
+        if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+        {
+          vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+          ++vCount;
+        }
+      }
+    }
+    for (int faceIdx : topo.solidDirectFaces[idx])
+    {
+      markFace(faceIdx, fCount, eCount, vCount);
+    }
+    for (int edgeIdx : topo.solidDirectEdges[idx])
+    {
+      markEdge(edgeIdx, eCount, vCount);
+    }
+    for (int vIdx : topo.solidDirectVertices[idx])
+    {
+      if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+      {
+        vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+        ++vCount;
+      }
+    }
+
+    domain::GeometryEntity entity;
+    entity.id = solidIds[idx];
+    entity.parentId = owner.id;
+    entity.name = "Solid " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Solid;
+    entity.color = owner.color;
+    entity.solidCount = 1;
+    entity.faceCount = fCount;
+    entity.edgeCount = eCount;
+    entity.vertexCount = vCount;
+    entity.volume = analysis.solidVolumes[idx];
+    entity.valid = isSubshapeValid(analysis.solidValid, index);
+    entity.meshable = entity.valid;
+    document.entities.push_back(std::move(entity));
   }
 
-  ShapeAncestors shellAncestors;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_SHELL, TopAbs_SOLID, shellAncestors);
-  for (int index = 1; index <= shells.Extent(); ++index)
+  for (int index = 1; index <= topo.shells.Extent(); ++index)
   {
-    const TopoDS_Shape& shell = shells.FindKey(index);
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& shell = topo.shells.FindKey(index);
     const std::string id = topologyId(document.revision, owner.id, "shell", index);
-    document.entities.push_back(makeTopologyEntity(
-      shell,
-      domain::GeometryKind::Shell,
-      id,
-      firstAncestorId(shell, shellAncestors, solids, solidIds, owner.id),
-      "Shell " + std::to_string(index),
-      owner.color));
+    const int parentSolid = topo.shellParentSolid[idx];
+
+    nextGen(fGen, faceStamp);
+    nextGen(eGen, edgeStamp);
+    nextGen(vGen, vertexStamp);
+    std::size_t fCount = 0;
+    std::size_t eCount = 0;
+    std::size_t vCount = 0;
+    for (int faceIdx : topo.shellFaces[idx])
+    {
+      markFace(faceIdx, fCount, eCount, vCount);
+    }
+    for (int edgeIdx : topo.shellDirectEdges[idx])
+    {
+      markEdge(edgeIdx, eCount, vCount);
+    }
+    for (int vIdx : topo.shellDirectVertices[idx])
+    {
+      if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+      {
+        vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+        ++vCount;
+      }
+    }
+
+    domain::GeometryEntity entity;
+    entity.id = id;
+    entity.parentId = parentSolid > 0 ? solidIds[static_cast<std::size_t>(parentSolid)] : owner.id;
+    entity.name = "Shell " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Shell;
+    entity.color = owner.color;
+    entity.faceCount = fCount;
+    entity.edgeCount = eCount;
+    entity.vertexCount = vCount;
+    entity.valid = isSubshapeValid(analysis.shellValid, index);
+    document.entities.push_back(std::move(entity));
     topologyShapes.emplace(id, shell);
   }
 
-  ShapeAncestors faceAncestors;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceAncestors);
-  std::vector<std::string> faceIds(static_cast<std::size_t>(faces.Extent()) + 1);
-  for (int index = 1; index <= faces.Extent(); ++index)
+  std::vector<std::string> faceIds(nFaces + 1);
+  for (int index = 1; index <= topo.faces.Extent(); ++index)
   {
-    const TopoDS_Shape& face = faces.FindKey(index);
-    std::string parentId = firstAncestorId(
-      face, faceAncestors, solids, solidIds, owner.id);
-    faceIds[static_cast<std::size_t>(index)] =
-      topologyId(document.revision, owner.id, "face", index);
-    document.entities.push_back(makeTopologyEntity(
-      face,
-      domain::GeometryKind::Face,
-      faceIds[static_cast<std::size_t>(index)],
-      std::move(parentId),
-      "Face " + std::to_string(index),
-      owner.color));
-    topologyShapes.emplace(document.entities.back().id, face);
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& face = topo.faces.FindKey(index);
+    faceIds[idx] = topologyId(document.revision, owner.id, "face", index);
+    const int parentSolid = topo.faceParentSolid[idx];
+
+    nextGen(eGen, edgeStamp);
+    nextGen(vGen, vertexStamp);
+    std::size_t eCount = 0;
+    std::size_t vCount = 0;
+    for (int wireIdx : topo.faceWires[idx])
+    {
+      markWire(wireIdx, eCount, vCount);
+    }
+    for (int edgeIdx : topo.faceDirectEdges[idx])
+    {
+      markEdge(edgeIdx, eCount, vCount);
+    }
+    for (int vIdx : topo.faceDirectVertices[idx])
+    {
+      if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+      {
+        vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+        ++vCount;
+      }
+    }
+
+    domain::GeometryEntity entity;
+    entity.id = faceIds[idx];
+    entity.parentId = parentSolid > 0 ? solidIds[static_cast<std::size_t>(parentSolid)] : owner.id;
+    entity.name = "Face " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Face;
+    entity.color = owner.color;
+    entity.faceCount = 1;
+    entity.edgeCount = eCount;
+    entity.vertexCount = vCount;
+    entity.valid = isSubshapeValid(analysis.faceValid, index);
+    document.entities.push_back(std::move(entity));
+    topologyShapes.emplace(faceIds[idx], face);
   }
 
-  ShapeAncestors wireAncestors;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_WIRE, TopAbs_FACE, wireAncestors);
-  for (int index = 1; index <= wires.Extent(); ++index)
+  for (int index = 1; index <= topo.wires.Extent(); ++index)
   {
-    const TopoDS_Shape& wire = wires.FindKey(index);
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& wire = topo.wires.FindKey(index);
     const std::string id = topologyId(document.revision, owner.id, "wire", index);
-    document.entities.push_back(makeTopologyEntity(
-      wire,
-      domain::GeometryKind::Wire,
-      id,
-      firstAncestorId(wire, wireAncestors, faces, faceIds, owner.id),
-      "Wire " + std::to_string(index),
-      owner.color));
+    const int parentFace = topo.wireParentFace[idx];
+
+    nextGen(eGen, edgeStamp);
+    nextGen(vGen, vertexStamp);
+    std::size_t eCount = 0;
+    std::size_t vCount = 0;
+    markWire(index, eCount, vCount);
+
+    domain::GeometryEntity entity;
+    entity.id = id;
+    entity.parentId = parentFace > 0 ? faceIds[static_cast<std::size_t>(parentFace)] : owner.id;
+    entity.name = "Wire " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Wire;
+    entity.color = owner.color;
+    entity.edgeCount = eCount;
+    entity.vertexCount = vCount;
+    entity.valid = isSubshapeValid(analysis.wireValid, index);
+    document.entities.push_back(std::move(entity));
     topologyShapes.emplace(id, wire);
   }
 
-  ShapeAncestors edgeAncestors;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeAncestors);
-  std::vector<std::string> edgeIds(static_cast<std::size_t>(edges.Extent()) + 1);
-  for (int index = 1; index <= edges.Extent(); ++index)
+  std::vector<std::string> edgeIds(nEdges + 1);
+  for (int index = 1; index <= topo.edges.Extent(); ++index)
   {
-    const TopoDS_Shape& edge = edges.FindKey(index);
-    edgeIds[static_cast<std::size_t>(index)] =
-      topologyId(document.revision, owner.id, "edge", index);
-    document.entities.push_back(makeTopologyEntity(
-      edge,
-      domain::GeometryKind::Edge,
-      edgeIds[static_cast<std::size_t>(index)],
-      firstAncestorId(edge, edgeAncestors, faces, faceIds, owner.id),
-      "Edge " + std::to_string(index),
-      owner.color));
-    topologyShapes.emplace(document.entities.back().id, edge);
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& edge = topo.edges.FindKey(index);
+    edgeIds[idx] = topologyId(document.revision, owner.id, "edge", index);
+    const int parentFace = topo.edgeParentFace[idx];
+
+    nextGen(vGen, vertexStamp);
+    std::size_t vCount = 0;
+    for (int vIdx : topo.edgeVertices[idx])
+    {
+      if (vertexStamp[static_cast<std::size_t>(vIdx)] != vGen)
+      {
+        vertexStamp[static_cast<std::size_t>(vIdx)] = vGen;
+        ++vCount;
+      }
+    }
+
+    domain::GeometryEntity entity;
+    entity.id = edgeIds[idx];
+    entity.parentId = parentFace > 0 ? faceIds[static_cast<std::size_t>(parentFace)] : owner.id;
+    entity.name = "Edge " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Edge;
+    entity.color = owner.color;
+    entity.edgeCount = 1;
+    entity.vertexCount = vCount;
+    entity.valid = isSubshapeValid(analysis.edgeValid, index);
+    document.entities.push_back(std::move(entity));
+    topologyShapes.emplace(edgeIds[idx], edge);
   }
 
-  ShapeAncestors vertexAncestors;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_VERTEX, TopAbs_EDGE, vertexAncestors);
-  for (int index = 1; index <= vertices.Extent(); ++index)
+  for (int index = 1; index <= topo.vertices.Extent(); ++index)
   {
-    const TopoDS_Shape& vertex = vertices.FindKey(index);
+    const std::size_t idx = static_cast<std::size_t>(index);
+    const TopoDS_Shape& vertex = topo.vertices.FindKey(index);
     const std::string id = topologyId(document.revision, owner.id, "vertex", index);
-    document.entities.push_back(makeTopologyEntity(
-      vertex,
-      domain::GeometryKind::Vertex,
-      id,
-      firstAncestorId(vertex, vertexAncestors, edges, edgeIds, owner.id),
-      "Vertex " + std::to_string(index),
-      owner.color));
+    const int parentEdge = topo.vertexParentEdge[idx];
+
+    domain::GeometryEntity entity;
+    entity.id = id;
+    entity.parentId = parentEdge > 0 ? edgeIds[static_cast<std::size_t>(parentEdge)] : owner.id;
+    entity.name = "Vertex " + std::to_string(index);
+    entity.kind = domain::GeometryKind::Vertex;
+    entity.color = owner.color;
+    entity.vertexCount = 1;
+    entity.valid = isSubshapeValid(analysis.vertexValid, index);
+    document.entities.push_back(std::move(entity));
     topologyShapes.emplace(id, vertex);
   }
 }
@@ -352,7 +832,22 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
   domainDocument.sourceName = sourceName;
   domainDocument.sourceLengthUnits = std::move(sourceLengthUnits);
 
+  struct XcafNodeRecord
+  {
+    std::size_t entityIndex = 0;
+    std::size_t parentRecordIndex = static_cast<std::size_t>(-1);
+    bool isAssembly = false;
+    bool shapeNotNull = false;
+    bool hasChildNode = false;
+    bool allChildrenValid = true;
+    TopoDS_Shape shape;
+  };
+
   std::vector<std::string> idsByDepth;
+  std::vector<std::size_t> recordIdxByDepth;
+  std::vector<XcafNodeRecord> xcafNodes;
+  std::unordered_map<std::string, PartAnalysisSummary> rigidDefAnalysisCache;
+
   std::size_t nodeIndex = 0;
   for (XCAFPrs_DocumentExplorer explorer(document, XCAFPrs_DocumentExplorerFlags_None);
        explorer.More(); explorer.Next(), ++nodeIndex)
@@ -362,9 +857,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
     if (idsByDepth.size() <= static_cast<std::size_t>(depth))
     {
       idsByDepth.resize(static_cast<std::size_t>(depth) + 1);
+      recordIdxByDepth.resize(static_cast<std::size_t>(depth) + 1, static_cast<std::size_t>(-1));
     }
     const std::string parentId = depth > 0 ? idsByDepth[static_cast<std::size_t>(depth - 1)]
                                            : std::string();
+    const std::size_t parentRecIdx = depth > 0
+      ? recordIdxByDepth[static_cast<std::size_t>(depth - 1)]
+      : static_cast<std::size_t>(-1);
     idsByDepth[static_cast<std::size_t>(depth)] = node.Id.ToCString();
 
     TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(node.RefLabel);
@@ -373,12 +872,60 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
       shape.Location(node.Location);
     }
 
-    domain::GeometryEntity entity = makeEntity(node, shape, parentId, nodeIndex);
+    TCollection_AsciiString definitionLabelAscii;
+    TDF_Tool::Entry(node.RefLabel, definitionLabelAscii);
+    const std::string definitionLabel = definitionLabelAscii.ToCString();
+
+    domain::GeometryEntity entity = makeNodeEntity(node, parentId, nodeIndex);
+
+    PartTopologyIndex topo;
+    PartAnalysisSummary localAnalysis;
+    const PartAnalysisSummary* analysisPtr = nullptr;
+
+    if (!node.IsAssembly && !shape.IsNull())
+    {
+      collectTopologyRecursive(shape, 0, 0, 0, 0, 0, topo);
+      entity.solidCount = static_cast<std::size_t>(topo.solids.Extent());
+      entity.faceCount = static_cast<std::size_t>(topo.faces.Extent());
+      entity.edgeCount = static_cast<std::size_t>(topo.edges.Extent());
+      entity.vertexCount = static_cast<std::size_t>(topo.vertices.Extent());
+
+      const bool rigid = isRigidDirectLocation(node.Location);
+      if (rigid)
+      {
+        const auto cachedIt = rigidDefAnalysisCache.find(definitionLabel);
+        if (cachedIt != rigidDefAnalysisCache.end()
+            && cachedIt->second.solidVolumes.size() == entity.solidCount + 1)
+        {
+          analysisPtr = &cachedIt->second;
+        }
+        else
+        {
+          auto inserted = rigidDefAnalysisCache.emplace(
+            definitionLabel, analyzePartShape(shape, topo));
+          analysisPtr = &inserted.first->second;
+        }
+      }
+      else
+      {
+        localAnalysis = analyzePartShape(shape, topo);
+        analysisPtr = &localAnalysis;
+      }
+
+      entity.valid = analysisPtr->partValid;
+      entity.volume = analysisPtr->partVolume;
+    }
+
+    const std::size_t entityIdx = domainDocument.entities.size();
     domainDocument.entities.push_back(entity);
-    TCollection_AsciiString definitionLabel;
-    TDF_Tool::Entry(node.RefLabel, definitionLabel);
+
+    const std::size_t recIdx = xcafNodes.size();
+    recordIdxByDepth[static_cast<std::size_t>(depth)] = recIdx;
+    xcafNodes.push_back({entityIdx, parentRecIdx, node.IsAssembly, !shape.IsNull(), false, true,
+      node.IsAssembly ? shape : TopoDS_Shape{}});
+
     domain::GeometryDocument::LabelBinding binding{entity.id, node.Id.ToCString(),
-      definitionLabel.ToCString(), parentId, entity.name, entity.color, node.Style.IsVisible()};
+      definitionLabel, parentId, entity.name, entity.color, node.Style.IsVisible()};
     const gp_Trsf transform = node.LocalTrsf.Transformation();
     for (int row = 1; row <= 3; ++row)
     {
@@ -393,12 +940,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
     if (!node.IsAssembly && !shape.IsNull())
     {
       domainDocument.solidCount += entity.solidCount;
-      domainDocument.shellCount += uniqueSubshapeCount(shape, TopAbs_SHELL);
+      domainDocument.shellCount += static_cast<std::size_t>(topo.shells.Extent());
       domainDocument.faceCount += entity.faceCount;
-      domainDocument.wireCount += uniqueSubshapeCount(shape, TopAbs_WIRE);
+      domainDocument.wireCount += static_cast<std::size_t>(topo.wires.Extent());
       domainDocument.edgeCount += entity.edgeCount;
       domainDocument.vertexCount += entity.vertexCount;
-      appendTopologyEntities(domainDocument, entity, shape, prepared->topologyShapes);
+      appendTopologyEntities(
+        domainDocument, entity, topo, *analysisPtr, prepared->topologyShapes);
 
       OccShapeRecord record;
       record.id = entity.id;
@@ -406,6 +954,45 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
       record.color = Quantity_Color(
         entity.color.red, entity.color.green, entity.color.blue, Quantity_TOC_sRGB);
       prepared->records.push_back(std::move(record));
+    }
+  }
+
+  // Roll up counts, volume, and validity bottom-up from Parts into parent Assemblies
+  // without re-running BRepCheck_Analyzer or TopExp::MapShapes on Assembly compounds.
+  for (std::size_t i = xcafNodes.size(); i > 0; --i)
+  {
+    auto& rec = xcafNodes[i - 1];
+    auto& entity = domainDocument.entities[rec.entityIndex];
+    if (rec.isAssembly)
+    {
+      if (rec.hasChildNode)
+      {
+        entity.valid = rec.shapeNotNull && rec.allChildrenValid;
+      }
+      else if (rec.shapeNotNull)
+      {
+        PartTopologyIndex emptyAsmTopo;
+        collectTopologyRecursive(rec.shape, 0, 0, 0, 0, 0, emptyAsmTopo);
+        const PartAnalysisSummary summary = analyzePartShape(rec.shape, emptyAsmTopo);
+        entity.solidCount = static_cast<std::size_t>(emptyAsmTopo.solids.Extent());
+        entity.faceCount = static_cast<std::size_t>(emptyAsmTopo.faces.Extent());
+        entity.edgeCount = static_cast<std::size_t>(emptyAsmTopo.edges.Extent());
+        entity.vertexCount = static_cast<std::size_t>(emptyAsmTopo.vertices.Extent());
+        entity.volume = summary.partVolume;
+        entity.valid = summary.partValid;
+      }
+    }
+    if (rec.parentRecordIndex < xcafNodes.size())
+    {
+      auto& parentRec = xcafNodes[rec.parentRecordIndex];
+      auto& parentEntity = domainDocument.entities[parentRec.entityIndex];
+      parentRec.hasChildNode = true;
+      parentRec.allChildrenValid = parentRec.allChildrenValid && entity.valid;
+      parentEntity.solidCount += entity.solidCount;
+      parentEntity.faceCount += entity.faceCount;
+      parentEntity.edgeCount += entity.edgeCount;
+      parentEntity.vertexCount += entity.vertexCount;
+      parentEntity.volume += entity.volume;
     }
   }
 

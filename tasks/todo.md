@@ -298,9 +298,9 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Reuse cached per-element quality metrics from `AcceptedMeshQuality` in `OccMeshTriangulation` when re-classifying quality color bands instead of re-running full `evaluateMeshQuality`.
 
 ### 3. Large-Assembly CAD Import, Lazy Model Tree & Validation Scaling
-- [ ] Eliminate redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`.
-- [ ] Replace eager `QStandardItemModel` subshape creation and recursive `model_->match` in `MainWindow.cpp` with a lazy `QAbstractItemModel` + `O(1)` `GeometryId` index.
-- [ ] Accelerate `OccGeometryValidationService::checkSolidPairs` on dense touching Solid arrays before falling back to `BRepAlgoAPI_Common`.
+- [x] Eliminate redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`.
+- [x] Replace eager `QStandardItemModel` subshape creation and recursive `model_->match` in `MainWindow.cpp` with a lazy `QAbstractItemModel` + `O(1)` `GeometryId` index.
+- [x] Accelerate `OccGeometryValidationService::checkSolidPairs` on dense touching Solid arrays before falling back to `BRepAlgoAPI_Common`.
 
 ### 4. Gmsh SDK Worker Upgrade, Exact Entity Mapping & True Independent Meshing
 - [ ] Build local Gmsh with `ENABLE_BUILD_LIB=ON` and link the Gmsh C/C++ SDK strictly inside `cceda_gmsh_worker`.

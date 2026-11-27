@@ -267,6 +267,8 @@ set_target_properties(cceda_gmsh_worker PROPERTIES
     DISABLE_PRECOMPILE_HEADERS ON)
 
 add_library(cceda_ui_widgets STATIC
+    src/ui/GeometryTreeModel.cpp
+    src/ui/GeometryTreeModel.h
     src/ui/GeometryValidationPanel.cpp
     src/ui/GeometryValidationPanel.h
     src/ui/MeshingTaskPanel.cpp
@@ -396,6 +398,14 @@ set_target_properties(
     FOLDER "Libraries")
 
 if(BUILD_TESTING)
+    add_executable(cceda_geometry_tree_model_tests
+        tests/GeometryTreeModelTests.cpp)
+    target_link_libraries(cceda_geometry_tree_model_tests PRIVATE cceda_ui_widgets)
+    add_test(NAME ui.geometry_tree_model COMMAND cceda_geometry_tree_model_tests)
+    set_tests_properties(ui.geometry_tree_model PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${CCEDA_QT_ROOT}/plugins"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+
     add_executable(cceda_geometry_validation_panel_tests
         tests/GeometryValidationPanelTests.cpp)
     target_link_libraries(cceda_geometry_validation_panel_tests PRIVATE cceda_ui_widgets)
@@ -724,6 +734,10 @@ if(BUILD_TESTING)
     target_link_libraries(cceda_geometry_import_tests PRIVATE
         cceda_geometry_occ
         TKDESTEP
+        TKXCAF
+        TKLCAF
+        TKCAF
+        TKPrim
         TKTopAlgo
         TKBRep
         TKG3d)
@@ -775,6 +789,7 @@ if(BUILD_TESTING)
     set_tests_properties(geometry.healing PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
     set_target_properties(
+        cceda_geometry_tree_model_tests
         cceda_domain_tests
         cceda_mesh_model_tests
         cceda_mesh_quality_tests

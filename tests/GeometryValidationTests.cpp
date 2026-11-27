@@ -5,20 +5,29 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRep_Builder.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <iterator>
+#include <string>
+#include <unordered_map>
 
 int main()
 {
@@ -243,6 +252,146 @@ int main()
   {
     std::cerr << "Self-intersecting solid must report GEO_SELF_INTERSECTION\n";
     return 1;
+  }
+
+  // Dense BGA-like touching array (substrate + die + 10x10 spherical solder balls)
+  // plus 1 intentionally overlapping ball, 1 intentionally gapped ball, and 1 touching cylinder.
+  {
+    GeometryDocument bgaDoc;
+    bgaDoc.revision = revision + 5;
+    std::unordered_map<std::string, TopoDS_Shape> bgaShapes;
+    auto addSolid = [&](const std::string& id, const TopoDS_Shape& shape) {
+      GeometryEntity e;
+      e.id = id;
+      e.kind = GeometryKind::Solid;
+      bgaDoc.entities.push_back(e);
+      bgaShapes.emplace(id, shape);
+    };
+
+    // Substrate in z in [-2, 0], die in z in [1, 2], balls of radius 0.5 at z = 0.5 (pitch 2.0 mm).
+    addSolid("substrate", BRepPrimAPI_MakeBox(gp_Pnt(-1.0, -1.0, -2.0), gp_Pnt(21.0, 21.0, 0.0)).Shape());
+    addSolid("die", BRepPrimAPI_MakeBox(gp_Pnt(-1.0, -1.0, 1.0), gp_Pnt(21.0, 21.0, 2.0)).Shape());
+    for (int gx = 0; gx < 10; ++gx)
+    {
+      for (int gy = 0; gy < 10; ++gy)
+      {
+        const double cx = 1.0 + static_cast<double>(gx) * 2.0;
+        const double cy = 1.0 + static_cast<double>(gy) * 2.0;
+        const std::string id = "ball-" + std::to_string(gx) + "-" + std::to_string(gy);
+        if (gx == 3 && gy == 4)
+        {
+          // Penetrates substrate by 0.1 mm (and leaves 0.1 mm gap to die? No, shift by 0.05 mm to overlap substrate only -> gap 0.05 mm to die).
+          // Keep clean of die by using a slightly larger sphere or shifting z = 0.45 with radius 0.55 so it touches die at z=1.0 and overlaps substrate by 0.1 mm.
+          addSolid(id, BRepPrimAPI_MakeSphere(gp_Pnt(cx, cy, 0.45), 0.55).Shape());
+        }
+        else if (gx == 7 && gy == 2)
+        {
+          // Sits on substrate at z=0.0, radius 0.48 -> leaves 0.04 mm gap to die at z=1.0.
+          addSolid(id, BRepPrimAPI_MakeSphere(gp_Pnt(cx, cy, 0.48), 0.48).Shape());
+        }
+        else
+        {
+          // Cleanly touches both substrate (z=0.0) and die (z=1.0).
+          addSolid(id, BRepPrimAPI_MakeSphere(gp_Pnt(cx, cy, 0.5), 0.5).Shape());
+        }
+      }
+    }
+    // Add a non-box, non-sphere cylinder sitting cleanly on the substrate outside the die.
+    const TopoDS_Shape cleanCyl = BRepPrimAPI_MakeCylinder(
+      gp_Ax2(gp_Pnt(20.0, 20.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), 0.4, 1.0).Shape();
+    addSolid("clean-via", cleanCyl);
+
+    repository->replace({}, bgaDoc, {}, std::move(bgaShapes));
+    const auto bgaReport = service.checkDocumentBrep(bgaDoc.revision);
+    std::size_t bgaOverlaps = 0;
+    std::size_t bgaGaps = 0;
+    bool foundExpectedOverlap = false;
+    bool foundExpectedGap = false;
+    for (const auto& issue : bgaReport.issues)
+    {
+      if (issue.code == "GEO_SOLID_OVERLAP")
+      {
+        ++bgaOverlaps;
+        if (issue.targetIds.size() == 2
+            && ((issue.targetIds[0] == "substrate" && issue.targetIds[1] == "ball-3-4")
+                || (issue.targetIds[0] == "ball-3-4" && issue.targetIds[1] == "substrate"))
+            && issue.measuredValue && *issue.measuredValue > 1.0e-3)
+        {
+          foundExpectedOverlap = true;
+        }
+      }
+      else if (issue.code == "GEO_INTERFACE_GAP")
+      {
+        ++bgaGaps;
+        if (issue.targetIds.size() == 2
+            && ((issue.targetIds[0] == "die" && issue.targetIds[1] == "ball-7-2")
+                || (issue.targetIds[0] == "ball-7-2" && issue.targetIds[1] == "die"))
+            && issue.measuredValue && std::abs(*issue.measuredValue - 0.04) < 1.0e-4)
+        {
+          foundExpectedGap = true;
+        }
+      }
+    }
+    if (bgaReport.status != GeometryValidationReportStatus::Completed
+        || bgaOverlaps != 1 || !foundExpectedOverlap
+        || bgaGaps != 1 || !foundExpectedGap)
+    {
+      std::cerr << "Dense BGA array check must flag only the 1 overlap and 1 gap (got overlaps="
+                << bgaOverlaps << ", gaps=" << bgaGaps << ")\n";
+      return 1;
+    }
+  }
+
+  // Rotated 45-degree touching boxes (non-axis-aligned planar separating plane) + rotated overlap.
+  {
+    gp_Trsf rot;
+    rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), 3.14159265358979323846 / 4.0);
+    const TopoDS_Shape rotA = BRepBuilderAPI_Transform(
+      BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(4.0, 4.0, 4.0)).Shape(), rot, true).Shape();
+    const TopoDS_Shape rotTouch = BRepBuilderAPI_Transform(
+      BRepPrimAPI_MakeBox(gp_Pnt(4.0, 0.0, 0.0), gp_Pnt(8.0, 4.0, 4.0)).Shape(), rot, true).Shape();
+    const TopoDS_Shape rotOverlap = BRepBuilderAPI_Transform(
+      BRepPrimAPI_MakeBox(gp_Pnt(0.0, 3.0, 0.0), gp_Pnt(4.0, 7.0, 4.0)).Shape(), rot, true).Shape();
+
+    GeometryDocument rotDoc;
+    rotDoc.revision = revision + 6;
+    for (const auto* id : {"rot-a", "rot-touch", "rot-overlap"})
+    {
+      GeometryEntity e;
+      e.id = id;
+      e.kind = GeometryKind::Solid;
+      rotDoc.entities.push_back(e);
+    }
+    repository->replace({}, rotDoc, {}, {
+      {"rot-a", rotA}, {"rot-touch", rotTouch}, {"rot-overlap", rotOverlap}});
+    const auto rotReport = service.checkDocumentBrep(rotDoc.revision);
+    std::size_t rotOverlaps = 0;
+    std::size_t rotGaps = 0;
+    bool foundRotOverlap = false;
+    for (const auto& issue : rotReport.issues)
+    {
+      if (issue.code == "GEO_SOLID_OVERLAP")
+      {
+        ++rotOverlaps;
+        if (issue.targetIds.size() == 2
+            && ((issue.targetIds[0] == "rot-a" && issue.targetIds[1] == "rot-overlap")
+                || (issue.targetIds[0] == "rot-overlap" && issue.targetIds[1] == "rot-a"))
+            && issue.measuredValue && std::abs(*issue.measuredValue - 16.0) < 1.0e-3)
+        {
+          foundRotOverlap = true;
+        }
+      }
+      else if (issue.code == "GEO_INTERFACE_GAP")
+      {
+        ++rotGaps;
+      }
+    }
+    if (rotReport.status != GeometryValidationReportStatus::Completed
+        || rotOverlaps != 1 || !foundRotOverlap || rotGaps != 0)
+    {
+      std::cerr << "Rotated touching boxes must pass separating-plane check without false overlap\n";
+      return 1;
+    }
   }
 
   document.revision = revision + 1;
