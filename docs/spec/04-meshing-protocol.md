@@ -161,11 +161,17 @@ For a multi-region snapshot, the isolated `cceda_gmsh_worker` links the Gmsh
 C/C++ SDK directly and imports `input.brep` via `gmsh::model::occ::importShapes`,
 binding each snapshot region's contiguous 1-based `brepSolidIndex` directly to
 its exact imported Gmsh `(3, volumeTag)` `dimTag` and querying boundary
-`(2, surfaceTag)` entities via `gmsh::model::getBoundary`. This eliminates
-intermediate ASCII `.msh` scanning and fragile `1e-6 mm` AABB volume-bounds
-matching so nested, concentric, or identical-AABB Solids resolve unambiguously.
-Missing, extra, or boundary-less entities fail topology preparation; they never
-produce a guessed mapping.
+`(2, surfaceTag)` entities via `gmsh::model::getBoundary`. When `brepFaces` is
+present in `geometry-map.json` (emitted by `OccGeometrySnapshotService` using
+`TopExp::MapShapes` on the snapshot compound and OCCT `BRepAlgoAPI_Splitter`
+history in conformal mode), each contiguous 1-based `brepFaceIndex` binds
+directly to its imported Gmsh `(2, surfaceTag)` and preserves the exact source
+CAD `Face` `GeometryId` on every boundary and conformal-interface `Triangle3`
+element. This eliminates intermediate ASCII `.msh` scanning and fragile
+`1e-6 mm` AABB volume-bounds matching so nested, concentric, or identical-AABB
+Solids and imprinted interfaces resolve unambiguously. Missing, extra, or
+boundary-less entities fail topology preparation; they never produce a guessed
+mapping.
 
 For a single-region snapshot, the submitted region count itself proves that
 all imported volume and surface entities belong to that region. This preserves
@@ -259,7 +265,9 @@ Worker writes:
 
 - `result.meshbin`: neutral mesh with uncommitted `MeshRevision=0`.
 - `geometry-map-result.json`: every submitted region ID and source Solid ID,
-  with one or more unique positive Gmsh volume entity tags.
+  with one or more unique positive Gmsh volume entity tags, plus `faces`
+  mappings (`gmshSurfaceEntityTag`, `brepFaceIndex`, `sourceFaceGeometryId`,
+  `regionIds`) whenever `brepFaces` is present in the sealed snapshot map.
 - `quality.json`: metric version, summaries, and issue indexes.
 - `result.json`: result, effective settings, counts, time, peak memory, and file hashes.
 - bounded `gmsh.log`.
@@ -278,7 +286,10 @@ Before commit, main validates:
   unique positive volume tags.
 - all element node references.
 - unique node/element IDs.
-- every retained element uses the Solid association assigned to its own region.
+- every retained `Tetrahedron4` element uses the Solid association assigned to
+  its own region, and every retained `Triangle3` element uses a mapped source
+  CAD `Face` association of its region (when `brepFaces` provenance is present)
+  or the region Solid association.
 - Worker mesh revision is exactly zero.
 
 Main then assigns a positive `MeshRevision` and writes the committed mesh header.

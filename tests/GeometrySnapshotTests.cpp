@@ -161,6 +161,22 @@ int main(int argc, char** argv)
     expect(map.value("regions").toArray().size()
         == static_cast<qsizetype>(snapshot.regions.size()),
       "serialized and returned region counts agree");
+    expect(!snapshot.brepFaces.empty()
+        && map.value("brepFaces").toArray().size()
+          == static_cast<qsizetype>(snapshot.brepFaces.size()),
+      "serialized and returned BREP face provenance entries agree");
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> brepFaces;
+    TopExp::MapShapes(brepShape, TopAbs_FACE, brepFaces);
+    expect(static_cast<std::size_t>(brepFaces.Extent()) == snapshot.brepFaces.size(),
+      "BREP face provenance covers every face in input.brep 1-to-1");
+    for (std::size_t fIdx = 0; fIdx < snapshot.brepFaces.size(); ++fIdx)
+    {
+      const auto& face = snapshot.brepFaces[fIdx];
+      expect(face.brepFaceIndex == static_cast<std::uint64_t>(fIdx + 1)
+          && !face.sourceFaceGeometryId.empty()
+          && !face.regionIds.empty(),
+        "each BREP face carries a contiguous 1-based index, source Face ID, and region IDs");
+    }
 
     std::unordered_set<std::string> solidIds;
     std::uint64_t expectedRegionId = 1;
@@ -314,6 +330,11 @@ int main(int argc, char** argv)
         expect(region.sourceSolidGeometryIds.size() == (shared ? 2 : 1),
           "only the shared fragment maps to both source Solids");
       }
+      const auto& confFaces = overlappingSnapshot.snapshot->brepFaces;
+      expect(!confFaces.empty()
+          && std::any_of(confFaces.begin(), confFaces.end(),
+            [](const GeometrySnapshotBrepFace& f) { return f.regionIds.size() >= 2; }),
+        "conformal snapshot records BREP face provenance including shared interface faces");
       expect(geometryService.currentDocument().revision == overlappingImported.document.revision,
         "multi-Solid conformal preparation preserves canonical revision");
     }

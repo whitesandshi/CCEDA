@@ -241,6 +241,51 @@ int main()
       == GeometryMapReadErrorCode::CountLimitExceeded,
     "the region count budget is enforced");
 
+  QJsonObject withBrepFaces = validMap();
+  withBrepFaces.insert("brepFaces", QJsonArray{
+    QJsonObject{
+      {"brepFaceIndex", 1},
+      {"sourceFaceGeometryId", "face/shared"},
+      {"sourceFaceGeometryIds", QJsonArray{"face/shared"}},
+      {"regionIds", QJsonArray{1, 2}},
+    },
+    QJsonObject{
+      {"brepFaceIndex", 2},
+      {"sourceFaceGeometryId", "face/1"},
+      {"sourceFaceGeometryIds", QJsonArray{"face/1"}},
+      {"regionIds", QJsonArray{1}},
+    },
+    QJsonObject{
+      {"brepFaceIndex", 3},
+      {"sourceFaceGeometryId", "face/2"},
+      {"sourceFaceGeometryIds", QJsonArray{"face/2"}},
+      {"regionIds", QJsonArray{2}},
+    },
+  });
+  const GeometryMapReadResult brepFacesValid = read(withBrepFaces);
+  expect(brepFacesValid.succeeded() && brepFacesValid.map->brepFaces.size() == 3
+      && brepFacesValid.map->brepFaces[0].regionIds.size() == 2,
+    "contiguous brepFaces provenance entries are accepted and retained");
+
+  QJsonObject nonContiguousFaces = withBrepFaces;
+  QJsonArray badFaces = nonContiguousFaces.value("brepFaces").toArray();
+  QJsonObject badFace = badFaces.at(2).toObject();
+  badFace.insert("brepFaceIndex", 5);
+  badFaces.replace(2, badFace);
+  nonContiguousFaces.insert("brepFaces", badFaces);
+  expect(read(nonContiguousFaces).error == GeometryMapReadErrorCode::InvalidSharedFace,
+    "non-contiguous brepFaceIndex values are rejected");
+
+  QJsonObject unmappedFace = withBrepFaces;
+  QJsonArray unmappedFaces = unmappedFace.value("brepFaces").toArray();
+  QJsonObject foreignFace = unmappedFaces.at(1).toObject();
+  foreignFace.insert("sourceFaceGeometryId", "face/2");
+  foreignFace.insert("sourceFaceGeometryIds", QJsonArray{"face/2"});
+  unmappedFaces.replace(1, foreignFace);
+  unmappedFace.insert("brepFaces", unmappedFaces);
+  expect(read(unmappedFace).error == GeometryMapReadErrorCode::InvalidSharedFace,
+    "brepFaces referencing a face outside the declared region are rejected");
+
   if (failures == 0)
   {
     std::cout << "Geometry map tests passed.\n";

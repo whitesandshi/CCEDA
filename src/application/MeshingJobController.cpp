@@ -474,7 +474,7 @@ ArtifactValidation validateArtifacts(
     || meshBinaryInfo.size() <= 0
     || meshBinaryInfo.size() > MaximumNeutralMeshBytes
     || !mapResultInfo.isFile() || mapResultInfo.isSymbolicLink()
-    || mapResultInfo.size() <= 0 || mapResultInfo.size() > MaximumManifestBytes
+    || mapResultInfo.size() <= 0 || mapResultInfo.size() > MaximumGeometryMapBytes
     || !qualityInfo.isFile() || qualityInfo.isSymbolicLink()
     || qualityInfo.size() <= 0 || qualityInfo.size() > MaximumQualityBytes
     || worker.meshBinarySha256.size() != 64
@@ -662,9 +662,9 @@ ArtifactValidation validateArtifacts(
     return invalidArtifact(
       QString("Cannot read geometry-map result: %1").arg(mapResultFile.errorString()));
   }
-  const QByteArray mapResultBytes = mapResultFile.read(MaximumManifestBytes + 1);
+  const QByteArray mapResultBytes = mapResultFile.read(MaximumGeometryMapBytes + 1);
   if (mapResultFile.error() != QFileDevice::NoError
-    || mapResultBytes.size() > MaximumManifestBytes
+    || mapResultBytes.size() > MaximumGeometryMapBytes
     || !mapResultFile.atEnd()
     || mapResultFile.size() != mapResultInfo.size())
   {
@@ -691,7 +691,7 @@ ArtifactValidation validateArtifacts(
   const QJsonObject mapSchema = mapRoot.value("schema").toObject();
   const QJsonArray mappedRegions = mapRoot.value("regions").toArray();
   if (!hasOnlyKeys(mapRoot,
-      {"schema", "jobId", "sourceGeometryRevision", "mode", "regions"})
+      {"schema", "jobId", "sourceGeometryRevision", "mode", "regions", "faces"})
     || !hasOnlyKeys(mapSchema, {"name", "major", "minor"})
     || mapSchema.value("name").toString() != "cceda.geometry-map-result"
     || mapSchema.value("major").toInt(-1) != 0
@@ -824,7 +824,81 @@ ArtifactValidation validateArtifacts(
     expectedRegions.push_back({
       expected->regionId,
       expected->solidGeometryId.toStdString(),
+      {},
     });
+  }
+
+  if (!inputMap.map->brepFaces.empty())
+  {
+    const QJsonArray mappedFaces = mapRoot.value("faces").toArray();
+    if (!mapRoot.value("faces").isArray()
+      || mappedFaces.size() != static_cast<qsizetype>(inputMap.map->brepFaces.size()))
+    {
+      return invalidArtifact(
+        "Geometry-map result does not cover every submitted BREP face");
+    }
+    QSet<int> uniqueSurfaceTags;
+    QSet<qint64> uniqueBrepFaceIndices;
+    std::unordered_map<domain::MeshRegionId, std::vector<std::string>> facesByRegion;
+    for (const QJsonValue& value : mappedFaces)
+    {
+      const QJsonObject faceObj = value.toObject();
+      const int surfaceTag = faceObj.value("gmshSurfaceEntityTag").toInt(-1);
+      const qint64 brepFaceIndex = faceObj.value("brepFaceIndex").toInteger(-1);
+      const QJsonArray faceRegionIds = faceObj.value("regionIds").toArray();
+      if (!value.isObject()
+        || !hasOnlyKeys(faceObj,
+          {"gmshSurfaceEntityTag", "brepFaceIndex", "sourceFaceGeometryId", "regionIds"})
+        || !faceObj.value("gmshSurfaceEntityTag").isDouble()
+        || faceObj.value("gmshSurfaceEntityTag").toDouble()
+          != static_cast<double>(surfaceTag)
+        || surfaceTag <= 0 || uniqueSurfaceTags.contains(surfaceTag)
+        || !faceObj.value("brepFaceIndex").isDouble()
+        || faceObj.value("brepFaceIndex").toDouble()
+          != static_cast<double>(brepFaceIndex)
+        || brepFaceIndex <= 0
+        || static_cast<std::size_t>(brepFaceIndex) > inputMap.map->brepFaces.size()
+        || uniqueBrepFaceIndices.contains(brepFaceIndex)
+        || !faceObj.value("regionIds").isArray())
+      {
+        return invalidArtifact(
+          "Geometry-map result contains invalid Gmsh surface face mappings");
+      }
+      const auto& expectedFace =
+        inputMap.map->brepFaces.at(static_cast<std::size_t>(brepFaceIndex - 1));
+      if (faceObj.value("sourceFaceGeometryId").toString()
+            != expectedFace.sourceFaceGeometryId
+        || faceRegionIds.size()
+            != static_cast<qsizetype>(expectedFace.regionIds.size()))
+      {
+        return invalidArtifact(
+          "Geometry-map result face mapping does not match the submitted BREP face");
+      }
+      for (std::size_t rIdx = 0; rIdx < expectedFace.regionIds.size(); ++rIdx)
+      {
+        const qint64 reportedRegion = faceRegionIds.at(static_cast<qsizetype>(rIdx)).toInteger(-1);
+        if (reportedRegion <= 0
+          || static_cast<std::uint64_t>(reportedRegion) != expectedFace.regionIds[rIdx])
+        {
+          return invalidArtifact(
+            "Geometry-map result face regions do not match the submitted BREP face");
+        }
+        facesByRegion[expectedFace.regionIds[rIdx]].push_back(
+          expectedFace.sourceFaceGeometryId.toStdString());
+      }
+      uniqueSurfaceTags.insert(surfaceTag);
+      uniqueBrepFaceIndices.insert(brepFaceIndex);
+    }
+    for (auto& expectedRegion : expectedRegions)
+    {
+      auto found = facesByRegion.find(expectedRegion.regionId);
+      if (found == facesByRegion.end() || found->second.empty())
+      {
+        return invalidArtifact(
+          "Submitted BREP faces do not cover every mapped region");
+      }
+      expectedRegion.allowedFaceGeometryIds = std::move(found->second);
+    }
   }
 
   meshing::MeshBinaryLimits meshLimits;
@@ -1131,6 +1205,25 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
     {
       return invalidArtifact(
         "Optimized neutral mesh region mappings changed unexpectedly");
+    }
+  }
+  if (optimizedMesh.elements.size() != active.preOptimizationMesh->elements.size())
+  {
+    return invalidArtifact(
+      "Optimized neutral mesh element count changed unexpectedly");
+  }
+  for (std::size_t idx = 0; idx < optimizedMesh.elements.size(); ++idx)
+  {
+    const auto& afterElem = optimizedMesh.elements[idx];
+    const auto& beforeElem = active.preOptimizationMesh->elements[idx];
+    if (afterElem.id != beforeElem.id
+      || afterElem.type != beforeElem.type
+      || afterElem.regionId != beforeElem.regionId
+      || optimizedMesh.elementGeometryId(afterElem)
+        != active.preOptimizationMesh->elementGeometryId(beforeElem))
+    {
+      return invalidArtifact(
+        "Optimized neutral mesh element geometry or region associations changed unexpectedly");
     }
   }
 

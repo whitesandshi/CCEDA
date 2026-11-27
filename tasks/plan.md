@@ -388,8 +388,8 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 43: Face-Level Geometry Association And Surface Boundary Physical Groups
 
-- [ ] Retain stable source `Face` `GeometryId` associations on `Triangle3` boundary and conformal-interface elements across Worker generation, `MeshModel`, `meshbin`, and `.cceda` persistence.
-- [ ] Extend `GmshMsh41MeshExporter` and workbench inspection to emit deterministic 2D Surface Physical Groups mapped to source CAD Faces/interfaces for downstream solver boundary conditions.
+- [x] Retain stable source `Face` `GeometryId` associations on `Triangle3` boundary and conformal-interface elements across Worker generation, `MeshModel`, `meshbin`, and `.cceda` persistence.
+- [x] Extend `GmshMsh41MeshExporter` and workbench inspection to emit deterministic 2D Surface Physical Groups mapped to source CAD Faces/interfaces for downstream solver boundary conditions.
 
 ### Phase 44: Core Large-File Modularization
 

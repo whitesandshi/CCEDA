@@ -233,7 +233,8 @@ GeometryMapReadResult readGeometryMap(
   const QJsonObject root = document.object();
   if (!hasOnlyKeys(root, {
       "schema", "sourceGeometryRevision", "mode", "canonicalUnit",
-      "transformsBaked", "regions", "sharedFaceCandidates", "excluded"}))
+      "transformsBaked", "regions", "brepFaces",
+      "sharedFaceCandidates", "excluded"}))
   {
     return fail(GeometryMapReadErrorCode::InvalidStructure,
       "geometry-map contains unknown root fields");
@@ -374,6 +375,87 @@ GeometryMapReadResult readGeometryMap(
       *brepBounds,
       std::move(resolvedSourceSolids),
     });
+  }
+
+  if (root.contains("brepFaces"))
+  {
+    if (!root.value("brepFaces").isArray())
+    {
+      return fail(GeometryMapReadErrorCode::InvalidStructure,
+        "geometry-map brepFaces must be an array");
+    }
+    const QJsonArray brepFaces = root.value("brepFaces").toArray();
+    if (brepFaces.isEmpty()
+        || static_cast<std::uint64_t>(brepFaces.size()) > limits.maximumFaceReferences)
+    {
+      return fail(GeometryMapReadErrorCode::CountLimitExceeded,
+        "geometry-map brepFaces count is empty or exceeds its budget");
+    }
+    QSet<std::uint64_t> brepFaceIndices;
+    result.brepFaces.reserve(static_cast<std::size_t>(brepFaces.size()));
+    for (const QJsonValue& value : brepFaces)
+    {
+      const QJsonObject faceObject = value.toObject();
+      if (!value.isObject()
+          || !hasOnlyKeys(faceObject, {
+              "brepFaceIndex", "sourceFaceGeometryId",
+              "sourceFaceGeometryIds", "regionIds"}))
+      {
+        return fail(GeometryMapReadErrorCode::InvalidSharedFace,
+          "geometry-map brepFace entry fields are invalid");
+      }
+      const auto brepFaceIndex = positiveInteger(faceObject.value("brepFaceIndex"));
+      const auto sourceFaceIds = identityList(
+        faceObject.value("sourceFaceGeometryIds"),
+        limits.maximumIdentityCharacters,
+        limits.maximumFaceReferences);
+      const QJsonArray faceRegionArray = faceObject.value("regionIds").toArray();
+      if (!brepFaceIndex || !insertUnique(brepFaceIndices, *brepFaceIndex)
+          || !validIdentity(faceObject.value("sourceFaceGeometryId"),
+              limits.maximumIdentityCharacters)
+          || !sourceFaceIds || sourceFaceIds->isEmpty()
+          || !sourceFaceIds->contains(faceObject.value("sourceFaceGeometryId").toString())
+          || !faceObject.value("regionIds").isArray()
+          || faceRegionArray.isEmpty())
+      {
+        return fail(GeometryMapReadErrorCode::InvalidSharedFace,
+          "geometry-map brepFace entry identity or regions are invalid");
+      }
+      const QString primaryFaceId = faceObject.value("sourceFaceGeometryId").toString();
+      std::vector<std::uint64_t> faceRegionIds;
+      faceRegionIds.reserve(static_cast<std::size_t>(faceRegionArray.size()));
+      QSet<std::uint64_t> uniqueFaceRegions;
+      for (const QJsonValue& ref : faceRegionArray)
+      {
+        const auto refRegionId = positiveInteger(ref);
+        if (!refRegionId || !regionIds.contains(*refRegionId)
+            || !insertUnique(uniqueFaceRegions, *refRegionId)
+            || !facesByRegion.value(*refRegionId).contains(primaryFaceId))
+        {
+          return fail(GeometryMapReadErrorCode::InvalidSharedFace,
+            "geometry-map brepFace references an unknown region or unmapped Face");
+        }
+        faceRegionIds.push_back(*refRegionId);
+      }
+      result.brepFaces.push_back({
+        *brepFaceIndex,
+        primaryFaceId,
+        *sourceFaceIds,
+        std::move(faceRegionIds),
+      });
+    }
+    std::sort(result.brepFaces.begin(), result.brepFaces.end(),
+      [](const GeometryMapBrepFace& left, const GeometryMapBrepFace& right) {
+        return left.brepFaceIndex < right.brepFaceIndex;
+      });
+    for (std::size_t index = 0; index < result.brepFaces.size(); ++index)
+    {
+      if (result.brepFaces[index].brepFaceIndex != static_cast<std::uint64_t>(index + 1))
+      {
+        return fail(GeometryMapReadErrorCode::InvalidSharedFace,
+          "geometry-map brepFaceIndex values must form a contiguous 1..M sequence");
+      }
+    }
   }
 
   const QJsonArray sharedFaces = root.value("sharedFaceCandidates").toArray();

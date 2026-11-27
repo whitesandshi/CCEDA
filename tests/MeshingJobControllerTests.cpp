@@ -34,6 +34,7 @@
 #include <optional>
 
 #include <unordered_map>
+#include <unordered_set>
 namespace
 {
 using cceda::application::ExperimentalMeshingJobResult;
@@ -323,17 +324,35 @@ bool multiRegionJobCommitsEverySolid(
       return false;
     }
   }
+  std::unordered_set<std::string> triangleFaceIds;
+  for (const cceda::domain::MeshElement& element : project.currentMesh()->elements)
+  {
+    if (element.type == cceda::domain::MeshElementType::Triangle3)
+    {
+      triangleFaceIds.emplace(project.currentMesh()->elementGeometryId(element));
+    }
+  }
   return require(solidByRegion.size() == 2,
       "committed mesh should retain both independent-Solid regions")
+    && require(triangleFaceIds.size() >= 12,
+      "committed multi-Solid mesh should retain distinct source Face associations on Triangle3")
     && require(std::all_of(
         project.currentMesh()->elements.begin(),
         project.currentMesh()->elements.end(),
         [&](const cceda::domain::MeshElement& element) {
           const auto expected = solidByRegion.find(element.regionId);
-          return expected != solidByRegion.end()
-            && project.currentMesh()->elementGeometryId(element) == expected->second;
+          if (expected == solidByRegion.end())
+          {
+            return false;
+          }
+          const std::string_view geomId = project.currentMesh()->elementGeometryId(element);
+          if (element.type == cceda::domain::MeshElementType::Triangle3)
+          {
+            return !geomId.empty() && geomId != expected->second;
+          }
+          return geomId == expected->second;
         }),
-      "every committed element should retain its region Solid association");
+      "every committed element should retain its Face (Triangle3) or Solid (Tetrahedron4) association");
 }
 
 bool resourceLimitedJobPreservesExistingMesh(
@@ -889,6 +908,10 @@ cceda::domain::MeshModel makeOptimizableTetrahedralMesh(
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
   const auto solid1 = mesh.internGeometryId("solid-1");
+  const auto face1 = mesh.internGeometryId("solid-1/face-1");
+  const auto face2 = mesh.internGeometryId("solid-1/face-2");
+  const auto face3 = mesh.internGeometryId("solid-1/face-3");
+  const auto face4 = mesh.internGeometryId("solid-1/face-4");
   mesh.nodes = {
     {1, 0.0, 0.0, 0.0, solid1},
     {2, 1.0, 0.0, 0.0, solid1},
@@ -897,10 +920,10 @@ cceda::domain::MeshModel makeOptimizableTetrahedralMesh(
     {5, 0.1, 0.1, interiorZ, solid1},
   };
   mesh.elements = {
-    {1, MeshElementType::Triangle3, solid1, {1, 3, 2, 0}, 1},
-    {2, MeshElementType::Triangle3, solid1, {1, 2, 4, 0}, 1},
-    {3, MeshElementType::Triangle3, solid1, {2, 3, 4, 0}, 1},
-    {4, MeshElementType::Triangle3, solid1, {3, 1, 4, 0}, 1},
+    {1, MeshElementType::Triangle3, face1, {1, 3, 2, 0}, 1},
+    {2, MeshElementType::Triangle3, face2, {1, 2, 4, 0}, 1},
+    {3, MeshElementType::Triangle3, face3, {2, 3, 4, 0}, 1},
+    {4, MeshElementType::Triangle3, face4, {3, 1, 4, 0}, 1},
     {5, MeshElementType::Tetrahedron4, solid1, {1, 2, 3, 5}, 1},
     {6, MeshElementType::Tetrahedron4, solid1, {1, 2, 5, 4}, 1},
     {7, MeshElementType::Tetrahedron4, solid1, {2, 3, 5, 4}, 1},

@@ -139,6 +139,11 @@ int main(int argc, char* argv[])
   expect(contents.find("2 10 \"region-10-surface\"") != std::string::npos
       && contents.find("3 20 \"region-20-volume\"") != std::string::npos,
     "stable region IDs become dimensioned Physical Groups");
+  expect(contents.find("2 21 \"surface-solid-a/face-1\"") != std::string::npos
+      && contents.find("2 24 \"surface-solid-a/face-4\"") != std::string::npos
+      && contents.find("2 25 \"surface-solid-b/face-1\"") != std::string::npos
+      && contents.find("2 28 \"surface-solid-b/face-4\"") != std::string::npos,
+    "source CAD Face associations become deterministic 2D Surface Physical Groups");
   expect(contents.find("101 1 3 2") != std::string::npos
       && contents.find("205 11 12 13 14") != std::string::npos,
     "neutral element and node IDs are preserved as MSH tags");
@@ -233,8 +238,72 @@ int main(int argc, char* argv[])
         && binaryDecoded.mesh->elements.size() == mesh.elements.size()
         && binaryDecoded.mesh->regions.size() == mesh.regions.size()
         && convertedContents.find("2 10 \"region-10-surface\"") != std::string::npos
-        && convertedContents.find("3 20 \"region-20-volume\"") != std::string::npos,
-      "Gmsh roundtrip preserves nodes, elements, and region physical groups from binary MSH 4.1");
+        && convertedContents.find("3 20 \"region-20-volume\"") != std::string::npos
+        && convertedContents.find("2 21 \"surface-solid-a/face-1\"") != std::string::npos
+        && convertedContents.find("2 28 \"surface-solid-b/face-4\"") != std::string::npos,
+      "Gmsh roundtrip preserves nodes, elements, region and face surface physical groups from binary MSH 4.1");
+  }
+
+  // Conformal multi-region mesh emits both Face-level and interface 2D Physical Groups.
+  {
+    using namespace cceda::domain;
+    MeshModel conformal;
+    conformal.meshRevision = 3;
+    conformal.sourceGeometryRevision = 2;
+    conformal.creationTimeUtc = "2026-11-28T00:00:00.000Z";
+    conformal.backendId = "gmsh";
+    conformal.backendVersion = "4.15.2";
+    conformal.conformity = MeshConformity::Conformal;
+    // Two tetrahedra sharing the interface triangle (1, 2, 3) on z = 0.
+    conformal.nodes = {
+      {1, 0.0, 0.0, 0.0, NoMeshGeometryId},
+      {2, 1.0, 0.0, 0.0, NoMeshGeometryId},
+      {3, 0.0, 1.0, 0.0, NoMeshGeometryId},
+      {4, 0.0, 0.0, 1.0, NoMeshGeometryId},
+      {5, 0.0, 0.0, -1.0, NoMeshGeometryId},
+    };
+    conformal.elements = {
+      {101, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-1/face-iface"), {1, 2, 3, 0}, 1},
+      {102, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-1/face-top-1"), {1, 2, 4, 0}, 1},
+      {103, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-1/face-top-2"), {2, 3, 4, 0}, 1},
+      {104, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-1/face-top-3"), {3, 1, 4, 0}, 1},
+      {201, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-2/face-bot-1"), {1, 3, 5, 0}, 2},
+      {202, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-2/face-bot-2"), {3, 2, 5, 0}, 2},
+      {203, MeshElementType::Triangle3, conformal.internGeometryId("r2/solid-2/face-bot-3"), {2, 1, 5, 0}, 2},
+      {301, MeshElementType::Tetrahedron4, conformal.internGeometryId("r2/solid-1"), {1, 2, 3, 4}, 1},
+      {302, MeshElementType::Tetrahedron4, conformal.internGeometryId("r2/solid-2"), {1, 3, 2, 5}, 2},
+    };
+    conformal.regions = {{1, {"r2/solid-1"}}, {2, {"r2/solid-2"}}};
+
+    const QString conformalAscii = temporaryDirectory.filePath("conformal.stage.msh");
+    expect(exporter.writeStagedMesh(
+        conformal, settings, pathFromQString(conformalAscii)).succeeded(),
+      "conformal multi-region mesh exports to ASCII MSH 4.1");
+    const std::string confText = readFile(conformalAscii);
+    expect(confText.find("\"surface-r2/solid-1/face-iface\"") != std::string::npos
+        && confText.find("\"surface-r2/solid-2/face-bot-1\"") != std::string::npos
+        && confText.find("\"interface-1-2\"") != std::string::npos,
+      "conformal ASCII MSH 4.1 emits deterministic Face and interface-1-2 2D Physical Groups");
+
+    QProcess gmshConfAscii;
+    gmshConfAscii.start(QString::fromLocal8Bit(argv[1]), {conformalAscii, "-check"});
+    expect(gmshConfAscii.waitForStarted(5000) && gmshConfAscii.waitForFinished(15000)
+        && gmshConfAscii.exitStatus() == QProcess::NormalExit
+        && gmshConfAscii.exitCode() == 0,
+      "Gmsh accepts the conformal ASCII MSH 4.1 file with face and interface Physical Groups");
+
+    domain::MeshExportSettings binarySettings = settings;
+    binarySettings.encoding = domain::MeshExportEncoding::Binary;
+    const QString conformalBinary = temporaryDirectory.filePath("conformal.binary.msh");
+    expect(exporter.writeStagedMesh(
+        conformal, binarySettings, pathFromQString(conformalBinary)).succeeded(),
+      "conformal multi-region mesh exports to Binary MSH 4.1");
+    QProcess gmshConfBinary;
+    gmshConfBinary.start(QString::fromLocal8Bit(argv[1]), {conformalBinary, "-check"});
+    expect(gmshConfBinary.waitForStarted(5000) && gmshConfBinary.waitForFinished(15000)
+        && gmshConfBinary.exitStatus() == QProcess::NormalExit
+        && gmshConfBinary.exitCode() == 0,
+      "Gmsh accepts the conformal Binary MSH 4.1 file with face and interface Physical Groups");
   }
 
   domain::MeshExportSettings unsupported = settings;

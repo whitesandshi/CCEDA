@@ -14,6 +14,7 @@ struct WorkerMeshArtifactRegionExpectation
 {
   domain::MeshRegionId regionId = 0;
   std::string sourceSolidGeometryId;
+  std::vector<std::string> allowedFaceGeometryIds;
 };
 
 struct WorkerMeshArtifactExpectation

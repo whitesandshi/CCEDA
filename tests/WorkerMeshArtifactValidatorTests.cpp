@@ -164,6 +164,38 @@ int main()
       foreignNodeBytes.bytes, expectation(), {}).succeeded(),
     "non-empty node associations must stay inside the mapped Solid");
 
+  // Face-level Triangle3 associations when allowedFaceGeometryIds is specified.
+  {
+    auto faceMesh = makeWorkerMesh();
+    faceMesh.elements.front().geometryIdIndex =
+      faceMesh.internGeometryId("solid-7/face-1");
+    const auto faceBytes = meshing::writeMeshBinary(
+      faceMesh, domain::MeshValidationMode::WorkerArtifact);
+    expect(faceBytes.succeeded(), "face-associated Worker mesh should encode");
+
+    auto faceExpectation = expectation();
+    faceExpectation.regions.front().allowedFaceGeometryIds = {
+      "solid-7/face-1", "solid-7/face-2",
+    };
+    expect(application::validateWorkerMeshArtifact(
+        faceBytes.bytes, faceExpectation, {}).succeeded(),
+      "Triangle3 associated with a mapped Face passes when allowedFaceGeometryIds is set");
+
+    expect(!application::validateWorkerMeshArtifact(
+        encoded.bytes, faceExpectation, {}).succeeded(),
+      "Triangle3 with a Solid ID is rejected when explicit Face associations are expected");
+
+    auto wrongFaceMesh = makeWorkerMesh();
+    wrongFaceMesh.elements.front().geometryIdIndex =
+      wrongFaceMesh.internGeometryId("solid-8/face-1");
+    const auto wrongFaceBytes = meshing::writeMeshBinary(
+      wrongFaceMesh, domain::MeshValidationMode::WorkerArtifact);
+    expect(wrongFaceBytes.succeeded(), "wrong-face mesh should encode");
+    expect(!application::validateWorkerMeshArtifact(
+        wrongFaceBytes.bytes, faceExpectation, {}).succeeded(),
+      "Triangle3 referencing a Face outside its region's allowedFaceGeometryIds is rejected");
+  }
+
   if (failures == 0)
   {
     std::cout << "Worker mesh artifact validator tests passed.\n";

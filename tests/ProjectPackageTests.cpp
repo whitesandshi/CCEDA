@@ -106,7 +106,9 @@ void writeAssembly(const QString& path)
 }
 
 cceda::domain::MeshModel workerMesh(cceda::domain::GeometryRevision revision,
-  const std::string& solid)
+  const std::string& solid,
+  const std::string& faceA = {},
+  const std::string& faceB = {})
 {
   using namespace cceda::domain;
   MeshModel mesh;
@@ -116,10 +118,12 @@ cceda::domain::MeshModel workerMesh(cceda::domain::GeometryRevision revision,
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
   const auto solidIdx = mesh.internGeometryId(solid);
+  const auto triIdxA = faceA.empty() ? solidIdx : mesh.internGeometryId(faceA);
+  const auto triIdxB = faceB.empty() ? solidIdx : mesh.internGeometryId(faceB);
   mesh.nodes = {{1, 0, 0, 0}, {2, 1, 0, 0}, {3, 0, 1, 0}, {4, 0, 0, 1}};
   // Shared edge with the same direction exercises restoration of accepted warnings.
-  mesh.elements = {{101, MeshElementType::Triangle3, solidIdx, {1, 2, 3}, 10},
-    {102, MeshElementType::Triangle3, solidIdx, {1, 2, 4}, 10},
+  mesh.elements = {{101, MeshElementType::Triangle3, triIdxA, {1, 2, 3}, 10},
+    {102, MeshElementType::Triangle3, triIdxB, {1, 2, 4}, 10},
     {103, MeshElementType::Tetrahedron4, solidIdx, {1, 2, 3, 4}, 10}};
   mesh.regions = {{10, {solid}}};
   return mesh;
@@ -152,11 +156,20 @@ int main(int argc, char** argv)
     const auto solid = std::find_if(entities.begin(), entities.end(),
       [](const auto& entity) { return entity.kind == domain::GeometryKind::Solid && entity.meshable; });
     require(solid != entities.end(), "fixture has a meshable Solid");
+    std::vector<std::string> solidFaceIds;
+    for (const auto& entity : entities)
+    {
+      if (entity.kind == domain::GeometryKind::Face && entity.parentId == solid->id)
+      {
+        solidFaceIds.push_back(entity.id);
+      }
+    }
+    require(solidFaceIds.size() >= 2, "fixture Solid exposes indexed Faces");
     domain::ProjectState state;
     state.commitImportedGeometry();
-    require(state.commitMesh(workerMesh(state.geometryRevision(), solid->id))
-      && state.commitMesh(workerMesh(state.geometryRevision(), solid->id)),
-      "test mesh commits with a noninitial revision");
+    require(state.commitMesh(workerMesh(state.geometryRevision(), solid->id, solidFaceIds[0], solidFaceIds[1]))
+      && state.commitMesh(workerMesh(state.geometryRevision(), solid->id, solidFaceIds[0], solidFaceIds[1])),
+      "test mesh commits with a noninitial revision and Face-level Triangle3 associations");
 
     StoredMeshSettings settings;
     settings.mode = domain::MeshGenerationMode::ConformalMultiRegion;
@@ -202,12 +215,16 @@ int main(int argc, char** argv)
       && project.geometry->document.solidCount == imported.geometry.document.solidCount,
       "XCAF preserves the source name and geometry counts");
     require(project.mesh->meshRevision == 2 && project.mesh->sourceGeometryRevision == 1
+      && project.mesh->elementGeometryId(project.mesh->elements.at(0)) == solidFaceIds[0]
+      && project.mesh->elementGeometryId(project.mesh->elements.at(1)) == solidFaceIds[1]
+      && project.mesh->elementGeometryId(project.mesh->elements.at(2)) == solid->id
       && project.quality->meshRevision == 2 && project.quality->issueElementDetails.count(101) == 1
+      && project.quality->issueElementDetails.at(101).geometryId == solidFaceIds[0]
       && project.quality->elementMetrics != nullptr
       && project.quality->elementMetrics->meshRevision == 2
       && project.quality->elementMetrics->triangles.size() == 2
       && project.quality->elementMetrics->tetrahedra.size() == 1,
-      "accepted quality, issue detail, and cached element metrics use the restored committed revision");
+      "accepted quality, Face-level issue detail, and cached element metrics use the restored committed revision");
     require(project.settings.resourceLimits.maximumElapsedMilliseconds == 125432
       && project.settings.generation.maximumSizeMm == settings.generation.maximumSizeMm
       && project.settings.mode == settings.mode, "settings round-trip exactly");

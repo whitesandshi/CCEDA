@@ -31,13 +31,34 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
       "Worker mesh expectations must contain positive counts and stable identity");
   }
 
-  std::unordered_map<domain::MeshRegionId, std::string> expectedRegions;
+  struct ExpectedRegion
+  {
+    std::string solidGeometryId;
+    std::unordered_set<std::string> allowedFaceGeometryIds;
+  };
+  std::unordered_map<domain::MeshRegionId, ExpectedRegion> expectedRegions;
   std::unordered_set<std::string> expectedSolidGeometryIds;
+  std::unordered_set<std::string> expectedFaceGeometryIds;
   for (const WorkerMeshArtifactRegionExpectation& region : expectation.regions)
   {
-    if (region.regionId == 0 || region.sourceSolidGeometryId.empty()
-      || !expectedRegions.emplace(
-        region.regionId, region.sourceSolidGeometryId).second)
+    if (region.regionId == 0 || region.sourceSolidGeometryId.empty())
+    {
+      return fail(WorkerMeshArtifactValidationCode::InvalidExpectation,
+        "Worker mesh region expectations must have unique positive IDs and stable Solid identities");
+    }
+    ExpectedRegion expectedRegion;
+    expectedRegion.solidGeometryId = region.sourceSolidGeometryId;
+    for (const std::string& faceId : region.allowedFaceGeometryIds)
+    {
+      if (faceId.empty())
+      {
+        return fail(WorkerMeshArtifactValidationCode::InvalidExpectation,
+          "Worker mesh face expectations must contain non-empty Face identities");
+      }
+      expectedRegion.allowedFaceGeometryIds.insert(faceId);
+      expectedFaceGeometryIds.insert(faceId);
+    }
+    if (!expectedRegions.emplace(region.regionId, std::move(expectedRegion)).second)
     {
       return fail(WorkerMeshArtifactValidationCode::InvalidExpectation,
         "Worker mesh region expectations must have unique positive IDs and stable Solid identities");
@@ -87,7 +108,7 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
   {
     const auto expected = expectedRegions.find(region.id);
     if (expected == expectedRegions.end()
-      || region.sourceGeometryIds != std::vector<std::string>{expected->second})
+      || region.sourceGeometryIds != std::vector<std::string>{expected->second.solidGeometryId})
     {
       return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
         "Neutral mesh region does not match the submitted Solid mapping");
@@ -98,7 +119,9 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
   for (std::size_t index = 0; index < mesh.geometryIds.size(); ++index)
   {
     if (expectedSolidGeometryIds.find(mesh.geometryIds[index])
-        != expectedSolidGeometryIds.end())
+          != expectedSolidGeometryIds.end()
+      || expectedFaceGeometryIds.find(mesh.geometryIds[index])
+          != expectedFaceGeometryIds.end())
     {
       allowedNodeGeometry[index + 1] = 1;
     }
@@ -115,8 +138,23 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
   for (const domain::MeshElement& element : mesh.elements)
   {
     const auto expected = expectedRegions.find(element.regionId);
-    if (expected == expectedRegions.end()
-      || mesh.elementGeometryId(element) != expected->second)
+    if (expected == expectedRegions.end())
+    {
+      return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
+        "Neutral mesh element references an unmapped region");
+    }
+    const std::string_view geomId = mesh.elementGeometryId(element);
+    if (element.type == domain::MeshElementType::Triangle3
+      && !expected->second.allowedFaceGeometryIds.empty())
+    {
+      if (expected->second.allowedFaceGeometryIds.find(std::string(geomId))
+          == expected->second.allowedFaceGeometryIds.end())
+      {
+        return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
+          "Neutral mesh Triangle3 element does not match a mapped Face of its region");
+      }
+    }
+    else if (geomId != expected->second.solidGeometryId)
     {
       return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
         "Neutral mesh element does not match its mapped Solid region");

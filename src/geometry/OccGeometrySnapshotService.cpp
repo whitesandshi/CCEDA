@@ -225,6 +225,17 @@ QByteArray geometryMapJson(const geometry::GeometrySnapshot& snapshot)
     regions.append(json);
   }
 
+  QJsonArray brepFaces;
+  for (const geometry::GeometrySnapshotBrepFace& face : snapshot.brepFaces)
+  {
+    brepFaces.append(QJsonObject{
+      {"brepFaceIndex", static_cast<qint64>(face.brepFaceIndex)},
+      {"sourceFaceGeometryId", QString::fromUtf8(face.sourceFaceGeometryId)},
+      {"sourceFaceGeometryIds", stringsJson(face.sourceFaceGeometryIds)},
+      {"regionIds", integersJson(face.regionIds)},
+    });
+  }
+
   QJsonArray sharedFaces;
   for (const geometry::GeometrySnapshotSharedFaceCandidate& face
        : snapshot.sharedFaceCandidates)
@@ -256,6 +267,7 @@ QByteArray geometryMapJson(const geometry::GeometrySnapshot& snapshot)
     {"canonicalUnit", QString::fromUtf8(snapshot.canonicalUnit)},
     {"transformsBaked", snapshot.transformsBaked},
     {"regions", regions},
+    {"brepFaces", brepFaces},
     {"sharedFaceCandidates", sharedFaces},
     {"excluded", exclusions},
   }).toJson(QJsonDocument::Indented);
@@ -444,6 +456,51 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
         builder.Add(compound, source.shape);
         snapshot.regions.push_back(std::move(source.region));
       }
+
+      ShapeMap compoundFaces;
+      TopExp::MapShapes(compound, TopAbs_FACE, compoundFaces);
+      std::vector<std::vector<std::uint64_t>> brepFaceRegions(
+        static_cast<std::size_t>(compoundFaces.Extent()) + 1);
+      for (std::size_t sourceIndex = 0; sourceIndex < sourceSolids.size(); ++sourceIndex)
+      {
+        const std::uint64_t regionId = snapshot.regions[sourceIndex].regionId;
+        ShapeMap solidFaces;
+        TopExp::MapShapes(sourceSolids[sourceIndex].shape, TopAbs_FACE, solidFaces);
+        for (int faceIndex = 1; faceIndex <= solidFaces.Extent(); ++faceIndex)
+        {
+          const int compoundIndex = compoundFaces.FindIndex(solidFaces.FindKey(faceIndex));
+          if (compoundIndex <= 0)
+          {
+            return fail(GeometrySnapshotErrorCode::RepositoryInconsistent,
+              "A meshable Solid Face is missing from the snapshot compound");
+          }
+          auto& regionsForFace = brepFaceRegions[static_cast<std::size_t>(compoundIndex)];
+          if (std::find(regionsForFace.begin(), regionsForFace.end(), regionId)
+              == regionsForFace.end())
+          {
+            regionsForFace.push_back(regionId);
+          }
+        }
+      }
+      snapshot.brepFaces.reserve(static_cast<std::size_t>(compoundFaces.Extent()));
+      for (int faceIndex = 1; faceIndex <= compoundFaces.Extent(); ++faceIndex)
+      {
+        const TopoDS_Shape& face = compoundFaces.FindKey(faceIndex);
+        auto& regionsForFace = brepFaceRegions[static_cast<std::size_t>(faceIndex)];
+        if (!faceIds.IsBound(face) || regionsForFace.empty())
+        {
+          return fail(GeometrySnapshotErrorCode::RepositoryInconsistent,
+            "A snapshot compound Face could not be bound to its source Face GeometryId");
+        }
+        std::sort(regionsForFace.begin(), regionsForFace.end());
+        const std::string& faceId = faceIds.Find(face);
+        snapshot.brepFaces.push_back({
+          static_cast<std::uint64_t>(faceIndex),
+          faceId,
+          {faceId},
+          std::move(regionsForFace),
+        });
+      }
     }
     else
     {
@@ -565,6 +622,143 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
           region.brepBoundsMm[4], region.brepBoundsMm[5]);
         builder.Add(compound, fragment.shape);
         snapshot.regions.push_back(std::move(region));
+      }
+
+      ShapeMap compoundFaces;
+      TopExp::MapShapes(compound, TopAbs_FACE, compoundFaces);
+      std::vector<std::vector<std::string>> brepFaceSourceIds(
+        static_cast<std::size_t>(compoundFaces.Extent()) + 1);
+      std::vector<std::vector<std::uint64_t>> brepFaceRegions(
+        static_cast<std::size_t>(compoundFaces.Extent()) + 1);
+
+      if (sourceSolids.size() == 1)
+      {
+        for (int faceIndex = 1; faceIndex <= compoundFaces.Extent(); ++faceIndex)
+        {
+          const TopoDS_Shape& face = compoundFaces.FindKey(faceIndex);
+          if (!faceIds.IsBound(face))
+          {
+            return fail(GeometrySnapshotErrorCode::ConformalPreparationFailed,
+              "A single-Solid conformal Face is missing from the topology index");
+          }
+          brepFaceSourceIds[static_cast<std::size_t>(faceIndex)].push_back(
+            faceIds.Find(face));
+          brepFaceRegions[static_cast<std::size_t>(faceIndex)].push_back(1);
+        }
+      }
+      else
+      {
+        const auto recordFaceSource = [&](const TopoDS_Shape& candidate,
+                                          const std::string& origFaceId) {
+          const int idx = compoundFaces.FindIndex(candidate);
+          if (idx <= 0)
+          {
+            return;
+          }
+          auto& ids = brepFaceSourceIds[static_cast<std::size_t>(idx)];
+          if (std::find(ids.begin(), ids.end(), origFaceId) == ids.end())
+          {
+            ids.push_back(origFaceId);
+          }
+        };
+        for (std::size_t sourceIndex = 0; sourceIndex < sourceSolids.size(); ++sourceIndex)
+        {
+          ShapeMap origFaces;
+          TopExp::MapShapes(sourceSolids[sourceIndex].shape, TopAbs_FACE, origFaces);
+          for (int fi = 1; fi <= origFaces.Extent(); ++fi)
+          {
+            const TopoDS_Shape& origFace = origFaces.FindKey(fi);
+            if (!faceIds.IsBound(origFace))
+            {
+              return fail(GeometrySnapshotErrorCode::ConformalPreparationFailed,
+                "A conformal source Solid contains an unindexed Face");
+            }
+            const std::string& origFaceId = faceIds.Find(origFace);
+            recordFaceSource(origFace, origFaceId);
+            for (const TopoDS_Shape& modified : splitter->Modified(origFace))
+            {
+              recordFaceSource(modified, origFaceId);
+            }
+            for (const TopoDS_Shape& generated : splitter->Generated(origFace))
+            {
+              recordFaceSource(generated, origFaceId);
+            }
+          }
+        }
+        for (std::size_t fragIndex = 0; fragIndex < fragments.size(); ++fragIndex)
+        {
+          const std::uint64_t regionId = snapshot.regions[fragIndex].regionId;
+          ShapeMap fragFaces;
+          TopExp::MapShapes(fragments[fragIndex].shape, TopAbs_FACE, fragFaces);
+          for (int fi = 1; fi <= fragFaces.Extent(); ++fi)
+          {
+            const int idx = compoundFaces.FindIndex(fragFaces.FindKey(fi));
+            if (idx <= 0)
+            {
+              return fail(GeometrySnapshotErrorCode::ConformalPreparationFailed,
+                "A conformal fragment Face is missing from the snapshot compound");
+            }
+            auto& regionsForFace = brepFaceRegions[static_cast<std::size_t>(idx)];
+            if (std::find(regionsForFace.begin(), regionsForFace.end(), regionId)
+                == regionsForFace.end())
+            {
+              regionsForFace.push_back(regionId);
+            }
+          }
+        }
+      }
+
+      std::unordered_map<std::string, std::vector<std::uint64_t>> conformalSharedFaces;
+      snapshot.brepFaces.reserve(static_cast<std::size_t>(compoundFaces.Extent()));
+      for (int faceIndex = 1; faceIndex <= compoundFaces.Extent(); ++faceIndex)
+      {
+        auto& sourceFaceList = brepFaceSourceIds[static_cast<std::size_t>(faceIndex)];
+        auto& regionsForFace = brepFaceRegions[static_cast<std::size_t>(faceIndex)];
+        if (sourceFaceList.empty() || regionsForFace.empty())
+        {
+          return fail(GeometrySnapshotErrorCode::ConformalPreparationFailed,
+            "OCCT Fragment/Imprint could not resolve source Face provenance for a fragment Face");
+        }
+        std::sort(regionsForFace.begin(), regionsForFace.end());
+        const std::string primaryFaceId = sourceFaceList.front();
+        for (const std::uint64_t regionId : regionsForFace)
+        {
+          auto& regionFaces = snapshot.regions[static_cast<std::size_t>(regionId - 1)].faceGeometryIds;
+          if (std::find(regionFaces.begin(), regionFaces.end(), primaryFaceId)
+              == regionFaces.end())
+          {
+            regionFaces.push_back(primaryFaceId);
+          }
+        }
+        if (regionsForFace.size() > 1)
+        {
+          auto& sharedRegions = conformalSharedFaces[primaryFaceId];
+          for (const std::uint64_t regionId : regionsForFace)
+          {
+            if (std::find(sharedRegions.begin(), sharedRegions.end(), regionId)
+                == sharedRegions.end())
+            {
+              sharedRegions.push_back(regionId);
+            }
+          }
+        }
+        snapshot.brepFaces.push_back({
+          static_cast<std::uint64_t>(faceIndex),
+          primaryFaceId,
+          std::move(sourceFaceList),
+          std::move(regionsForFace),
+        });
+      }
+      for (auto& [sharedFaceId, sharedRegionIds] : conformalSharedFaces)
+      {
+        std::sort(sharedRegionIds.begin(), sharedRegionIds.end());
+        if (sharedRegionIds.size() > 1)
+        {
+          snapshot.sharedFaceCandidates.push_back({
+            sharedFaceId,
+            std::move(sharedRegionIds),
+          });
+        }
       }
     }
 

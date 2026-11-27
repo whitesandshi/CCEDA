@@ -7,6 +7,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -15,7 +16,11 @@
 #include <new>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -23,12 +28,38 @@ namespace cceda::meshing
 {
 namespace
 {
-using ElementKey = std::pair<domain::MeshRegionId, std::string_view>;
+using RegionPair = std::pair<domain::MeshRegionId, domain::MeshRegionId>;
+using SurfaceKey = std::tuple<domain::MeshRegionId, RegionPair, std::string_view>;
+using VolumeKey = std::pair<domain::MeshRegionId, std::string_view>;
+using FacetKey = std::array<domain::MeshNodeId, 3>;
+
+struct FacetKeyHash
+{
+  [[nodiscard]] std::size_t operator()(const FacetKey& key) const noexcept
+  {
+    std::size_t seed = std::hash<domain::MeshNodeId>{}(key[0]);
+    seed ^= std::hash<domain::MeshNodeId>{}(key[1]) + 0x9e3779b97f4a7c15ULL
+      + (seed << 6) + (seed >> 2);
+    seed ^= std::hash<domain::MeshNodeId>{}(key[2]) + 0x9e3779b97f4a7c15ULL
+      + (seed << 6) + (seed >> 2);
+    return seed;
+  }
+};
+
+struct PhysicalNameEntry
+{
+  int dimension = 0;
+  int tag = 0;
+  std::string name;
+};
 
 struct ElementGroup
 {
   domain::MeshRegionId regionId = 0;
+  RegionPair interfaceRegions{0, 0};
+  std::string_view geometryId;
   int entityTag = 0;
+  std::vector<int> physicalTags;
   std::vector<const domain::MeshElement*> elements;
 };
 
@@ -48,8 +79,7 @@ struct ExportPlan
   std::vector<ElementGroup> surfaces;
   std::vector<ElementGroup> volumes;
   std::map<domain::MeshNodeId, const domain::MeshNode*> nodesById;
-  std::set<domain::MeshRegionId> surfaceRegions;
-  std::set<domain::MeshRegionId> volumeRegions;
+  std::vector<PhysicalNameEntry> physicalNames;
 };
 
 struct NodeClassification
@@ -74,12 +104,75 @@ struct NodeClassification
     && settings.regionPolicyId == "physical-groups";
 }
 
-[[nodiscard]] std::vector<ElementGroup> makeGroups(
-  std::map<ElementKey, std::vector<const domain::MeshElement*>> grouped)
+[[nodiscard]] FacetKey sortedFacet(
+  domain::MeshNodeId a, domain::MeshNodeId b, domain::MeshNodeId c) noexcept
+{
+  FacetKey key{a, b, c};
+  if (key[0] > key[1]) { std::swap(key[0], key[1]); }
+  if (key[1] > key[2]) { std::swap(key[1], key[2]); }
+  if (key[0] > key[1]) { std::swap(key[0], key[1]); }
+  return key;
+}
+
+[[nodiscard]] std::string sanitizePhysicalName(
+  std::string_view prefix,
+  std::string_view raw)
+{
+  std::string result(prefix);
+  result.reserve(prefix.size() + raw.size());
+  for (const unsigned char ch : raw)
+  {
+    if ((ch >= 'A' && ch <= 'Z')
+      || (ch >= 'a' && ch <= 'z')
+      || (ch >= '0' && ch <= '9')
+      || ch == '.' || ch == '_' || ch == '-' || ch == '/' || ch == ':')
+    {
+      result.push_back(static_cast<char>(ch));
+    }
+    else
+    {
+      result.push_back('_');
+    }
+  }
+  return result;
+}
+
+[[nodiscard]] std::vector<ElementGroup> makeSurfaceGroups(
+  std::map<SurfaceKey, std::vector<const domain::MeshElement*>> grouped)
 {
   if (grouped.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
   {
-    throw std::length_error("too many MSH entity groups");
+    throw std::length_error("too many MSH surface entity groups");
+  }
+
+  std::vector<ElementGroup> result;
+  result.reserve(grouped.size());
+  int entityTag = 1;
+  for (auto& [key, elements] : grouped)
+  {
+    ElementGroup group;
+    group.regionId = std::get<0>(key);
+    group.interfaceRegions = std::get<1>(key);
+    group.geometryId = std::get<2>(key);
+    group.entityTag = entityTag++;
+    group.physicalTags.push_back(static_cast<int>(group.regionId));
+    group.elements = std::move(elements);
+    std::sort(group.elements.begin(), group.elements.end(),
+      [](const domain::MeshElement* left, const domain::MeshElement* right)
+      {
+        return left->id < right->id;
+      });
+    result.push_back(std::move(group));
+  }
+  return result;
+}
+
+[[nodiscard]] std::vector<ElementGroup> makeVolumeGroups(
+  std::map<VolumeKey, std::vector<const domain::MeshElement*>> grouped)
+{
+  if (grouped.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+  {
+    throw std::length_error("too many MSH volume entity groups");
   }
 
   std::vector<ElementGroup> result;
@@ -89,7 +182,9 @@ struct NodeClassification
   {
     ElementGroup group;
     group.regionId = key.first;
+    group.geometryId = key.second;
     group.entityTag = entityTag++;
+    group.physicalTags.push_back(static_cast<int>(group.regionId));
     group.elements = std::move(elements);
     std::sort(group.elements.begin(), group.elements.end(),
       [](const domain::MeshElement* left, const domain::MeshElement* right)
@@ -104,12 +199,22 @@ struct NodeClassification
 [[nodiscard]] ExportPlan makePlan(const domain::MeshModel& mesh)
 {
   ExportPlan plan;
+  domain::MeshRegionId maxRegionId = 0;
+  std::unordered_map<domain::MeshRegionId, std::unordered_set<std::string_view>>
+    regionSolidIds;
+  regionSolidIds.reserve(mesh.regions.size());
   for (const domain::MeshRegion& region : mesh.regions)
   {
     if (region.id > static_cast<domain::MeshRegionId>(
         std::numeric_limits<int>::max()))
     {
       throw std::range_error("a region ID exceeds the MSH physical-tag range");
+    }
+    maxRegionId = (std::max)(maxRegionId, region.id);
+    auto& solidSet = regionSolidIds[region.id];
+    for (const std::string& id : region.sourceGeometryIds)
+    {
+      solidSet.insert(id);
     }
   }
 
@@ -125,24 +230,192 @@ struct NodeClassification
       return left->id < right->id;
     });
 
-  std::map<ElementKey, std::vector<const domain::MeshElement*>> surfaces;
-  std::map<ElementKey, std::vector<const domain::MeshElement*>> volumes;
+  // For conformal multi-region meshes, detect shared interface Triangle3 facets
+  // directly from Tetrahedron4 region adjacency so interface groups can be
+  // emitted deterministically without any CAD or Gmsh dependency.
+  std::unordered_map<const domain::MeshElement*, RegionPair> conformalInterfaceByTri;
+  if (mesh.conformity == domain::MeshConformity::Conformal && mesh.regions.size() > 1)
+  {
+    std::vector<const domain::MeshElement*> triangleList;
+    std::unordered_map<FacetKey, std::size_t, FacetKeyHash> triByFacet;
+    for (const domain::MeshElement& element : mesh.elements)
+    {
+      if (element.type == domain::MeshElementType::Triangle3)
+      {
+        const std::size_t idx = triangleList.size();
+        triangleList.push_back(&element);
+        triByFacet.emplace(
+          sortedFacet(element.nodeIds[0], element.nodeIds[1], element.nodeIds[2]),
+          idx);
+      }
+    }
+    std::vector<RegionPair> adjacentRegions(triangleList.size(), {0, 0});
+    for (const domain::MeshElement& element : mesh.elements)
+    {
+      if (element.type != domain::MeshElementType::Tetrahedron4)
+      {
+        continue;
+      }
+      const auto& n = element.nodeIds;
+      const std::array<FacetKey, 4> facets{
+        sortedFacet(n[0], n[1], n[2]),
+        sortedFacet(n[0], n[1], n[3]),
+        sortedFacet(n[0], n[2], n[3]),
+        sortedFacet(n[1], n[2], n[3]),
+      };
+      for (const FacetKey& facet : facets)
+      {
+        const auto found = triByFacet.find(facet);
+        if (found == triByFacet.end())
+        {
+          continue;
+        }
+        auto& pair = adjacentRegions[found->second];
+        if (pair.first == 0)
+        {
+          pair.first = element.regionId;
+        }
+        else if (pair.first != element.regionId && pair.second == 0)
+        {
+          pair.second = element.regionId;
+        }
+      }
+    }
+    for (std::size_t idx = 0; idx < triangleList.size(); ++idx)
+    {
+      auto pair = adjacentRegions[idx];
+      if (pair.first != 0 && pair.second != 0 && pair.first != pair.second)
+      {
+        if (pair.first > pair.second)
+        {
+          std::swap(pair.first, pair.second);
+        }
+        conformalInterfaceByTri.emplace(triangleList[idx], pair);
+      }
+    }
+  }
+
+  std::set<domain::MeshRegionId> surfaceRegions;
+  std::set<domain::MeshRegionId> volumeRegions;
+  std::map<SurfaceKey, std::vector<const domain::MeshElement*>> surfaces;
+  std::map<VolumeKey, std::vector<const domain::MeshElement*>> volumes;
   for (const domain::MeshElement& element : mesh.elements)
   {
-    const ElementKey key{element.regionId, mesh.elementGeometryId(element)};
+    const std::string_view geomId = mesh.elementGeometryId(element);
     if (element.type == domain::MeshElementType::Triangle3)
     {
-      surfaces[key].push_back(&element);
-      plan.surfaceRegions.insert(element.regionId);
+      RegionPair iface{0, 0};
+      const auto found = conformalInterfaceByTri.find(&element);
+      if (found != conformalInterfaceByTri.end())
+      {
+        iface = found->second;
+      }
+      surfaces[{element.regionId, iface, geomId}].push_back(&element);
+      surfaceRegions.insert(element.regionId);
     }
     else
     {
-      volumes[key].push_back(&element);
-      plan.volumeRegions.insert(element.regionId);
+      volumes[{element.regionId, geomId}].push_back(&element);
+      volumeRegions.insert(element.regionId);
     }
   }
-  plan.surfaces = makeGroups(std::move(surfaces));
-  plan.volumes = makeGroups(std::move(volumes));
+  plan.surfaces = makeSurfaceGroups(std::move(surfaces));
+  plan.volumes = makeVolumeGroups(std::move(volumes));
+
+  std::set<domain::MeshRegionId> allRegions = surfaceRegions;
+  allRegions.insert(volumeRegions.begin(), volumeRegions.end());
+  std::unordered_set<std::string> usedSurfaceNames;
+  for (const domain::MeshRegionId regionId : allRegions)
+  {
+    if (surfaceRegions.count(regionId) != 0)
+    {
+      std::string name = "region-" + std::to_string(regionId) + "-surface";
+      usedSurfaceNames.insert(name);
+      plan.physicalNames.push_back({2, static_cast<int>(regionId), std::move(name)});
+    }
+    if (volumeRegions.count(regionId) != 0)
+    {
+      plan.physicalNames.push_back({
+        3,
+        static_cast<int>(regionId),
+        "region-" + std::to_string(regionId) + "-volume",
+      });
+    }
+  }
+
+  std::set<std::string_view> distinctSurfaceFaces;
+  std::set<RegionPair> distinctInterfaces;
+  for (const ElementGroup& group : plan.surfaces)
+  {
+    const auto solidIt = regionSolidIds.find(group.regionId);
+    const bool isSolidAssociation = solidIt != regionSolidIds.end()
+      && solidIt->second.count(group.geometryId) != 0;
+    if (!group.geometryId.empty() && !isSolidAssociation)
+    {
+      distinctSurfaceFaces.insert(group.geometryId);
+    }
+    if (group.interfaceRegions.first != 0 && group.interfaceRegions.second != 0)
+    {
+      distinctInterfaces.insert(group.interfaceRegions);
+    }
+  }
+
+  std::uint64_t nextSurfaceTag = maxRegionId + 1;
+  const auto allocateSurfaceTag = [&]() -> int {
+    if (nextSurfaceTag > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+    {
+      throw std::range_error("surface Physical Group tag exceeds the MSH physical-tag range");
+    }
+    return static_cast<int>(nextSurfaceTag++);
+  };
+
+  std::unordered_map<std::string_view, int> facePhysicalTagById;
+  facePhysicalTagById.reserve(distinctSurfaceFaces.size());
+  for (const std::string_view faceId : distinctSurfaceFaces)
+  {
+    const int tag = allocateSurfaceTag();
+    std::string name = sanitizePhysicalName("surface-", faceId);
+    if (!usedSurfaceNames.insert(name).second)
+    {
+      name += "-tag-" + std::to_string(tag);
+      usedSurfaceNames.insert(name);
+    }
+    facePhysicalTagById.emplace(faceId, tag);
+    plan.physicalNames.push_back({2, tag, std::move(name)});
+  }
+
+  std::map<RegionPair, int> interfacePhysicalTagByPair;
+  for (const RegionPair& pair : distinctInterfaces)
+  {
+    const int tag = allocateSurfaceTag();
+    std::string name = "interface-" + std::to_string(pair.first) + "-"
+      + std::to_string(pair.second);
+    if (!usedSurfaceNames.insert(name).second)
+    {
+      name += "-tag-" + std::to_string(tag);
+      usedSurfaceNames.insert(name);
+    }
+    interfacePhysicalTagByPair.emplace(pair, tag);
+    plan.physicalNames.push_back({2, tag, std::move(name)});
+  }
+
+  for (ElementGroup& group : plan.surfaces)
+  {
+    const auto faceIt = facePhysicalTagById.find(group.geometryId);
+    if (faceIt != facePhysicalTagById.end())
+    {
+      group.physicalTags.push_back(faceIt->second);
+    }
+    if (group.interfaceRegions.first != 0 && group.interfaceRegions.second != 0)
+    {
+      const auto ifaceIt = interfacePhysicalTagByPair.find(group.interfaceRegions);
+      if (ifaceIt != interfacePhysicalTagByPair.end())
+      {
+        group.physicalTags.push_back(ifaceIt->second);
+      }
+    }
+  }
+
   return plan;
 }
 
@@ -179,33 +452,47 @@ void writeBounds(QTextStream& output, const Bounds& bounds)
 void writePhysicalNames(QTextStream& output, const ExportPlan& plan)
 {
   output << "$PhysicalNames\n"
-         << static_cast<qulonglong>(
-              plan.surfaceRegions.size() + plan.volumeRegions.size()) << '\n';
-  std::set<domain::MeshRegionId> regions = plan.surfaceRegions;
-  regions.insert(plan.volumeRegions.begin(), plan.volumeRegions.end());
-  for (const domain::MeshRegionId regionId : regions)
+         << static_cast<qulonglong>(plan.physicalNames.size()) << '\n';
+  for (const PhysicalNameEntry& entry : plan.physicalNames)
   {
-    if (plan.surfaceRegions.count(regionId) != 0)
-    {
-      output << "2 " << static_cast<qulonglong>(regionId) << " \"region-"
-             << static_cast<qulonglong>(regionId) << "-surface\"\n";
-    }
-    if (plan.volumeRegions.count(regionId) != 0)
-    {
-      output << "3 " << static_cast<qulonglong>(regionId) << " \"region-"
-             << static_cast<qulonglong>(regionId) << "-volume\"\n";
-    }
+    output << entry.dimension << ' ' << entry.tag << " \""
+           << QString::fromUtf8(entry.name.data(),
+                static_cast<qsizetype>(entry.name.size()))
+           << "\"\n";
   }
   output << "$EndPhysicalNames\n";
 }
 
-void writeEntities(QTextStream& output, const ExportPlan& plan)
+[[nodiscard]] std::map<domain::MeshRegionId, std::vector<int>>
+collectBoundarySurfacesByRegion(const ExportPlan& plan)
 {
   std::map<domain::MeshRegionId, std::vector<int>> boundarySurfacesByRegion;
+  const auto addBoundary = [&](domain::MeshRegionId regionId, int surfaceTag) {
+    auto& list = boundarySurfacesByRegion[regionId];
+    if (std::find(list.begin(), list.end(), surfaceTag) == list.end())
+    {
+      list.push_back(surfaceTag);
+    }
+  };
   for (const ElementGroup& surface : plan.surfaces)
   {
-    boundarySurfacesByRegion[surface.regionId].push_back(surface.entityTag);
+    addBoundary(surface.regionId, surface.entityTag);
+    if (surface.interfaceRegions.first != 0 && surface.interfaceRegions.second != 0)
+    {
+      addBoundary(surface.interfaceRegions.first, surface.entityTag);
+      addBoundary(surface.interfaceRegions.second, surface.entityTag);
+    }
   }
+  for (auto& [regionId, list] : boundarySurfacesByRegion)
+  {
+    std::sort(list.begin(), list.end());
+  }
+  return boundarySurfacesByRegion;
+}
+
+void writeEntities(QTextStream& output, const ExportPlan& plan)
+{
+  const auto boundarySurfacesByRegion = collectBoundarySurfacesByRegion(plan);
 
   output << "$Entities\n0 0 "
          << static_cast<qulonglong>(plan.surfaces.size()) << ' '
@@ -214,13 +501,22 @@ void writeEntities(QTextStream& output, const ExportPlan& plan)
   {
     output << group.entityTag << ' ';
     writeBounds(output, boundsFor(group, plan.nodesById));
-    output << " 1 " << static_cast<qulonglong>(group.regionId) << " 0\n";
+    output << ' ' << static_cast<qulonglong>(group.physicalTags.size());
+    for (const int physicalTag : group.physicalTags)
+    {
+      output << ' ' << physicalTag;
+    }
+    output << " 0\n";
   }
   for (const ElementGroup& group : plan.volumes)
   {
     output << group.entityTag << ' ';
     writeBounds(output, boundsFor(group, plan.nodesById));
-    output << " 1 " << static_cast<qulonglong>(group.regionId);
+    output << ' ' << static_cast<qulonglong>(group.physicalTags.size());
+    for (const int physicalTag : group.physicalTags)
+    {
+      output << ' ' << physicalTag;
+    }
     const auto boundary = boundarySurfacesByRegion.find(group.regionId);
     const std::size_t boundaryCount = boundary == boundarySurfacesByRegion.end()
       ? 0 : boundary->second.size();
@@ -426,11 +722,7 @@ bool writeMsh41Binary(QFile& file, const ExportPlan& plan)
   }
 
   // $Entities (binary)
-  std::map<domain::MeshRegionId, std::vector<int>> boundarySurfacesByRegion;
-  for (const ElementGroup& surface : plan.surfaces)
-  {
-    boundarySurfacesByRegion[surface.regionId].push_back(surface.entityTag);
-  }
+  const auto boundarySurfacesByRegion = collectBoundarySurfacesByRegion(plan);
   if (!writeTextLiteral(file, "$Entities\n")
       || !writeLeSize(file, 0)
       || !writeLeSize(file, 0)
@@ -443,9 +735,18 @@ bool writeMsh41Binary(QFile& file, const ExportPlan& plan)
   {
     if (!writeLeInt32(file, group.entityTag)
         || !writeBinaryBounds(file, boundsFor(group, plan.nodesById))
-        || !writeLeSize(file, 1)
-        || !writeLeInt32(file, static_cast<std::int32_t>(group.regionId))
-        || !writeLeSize(file, 0))
+        || !writeLeSize(file, group.physicalTags.size()))
+    {
+      return false;
+    }
+    for (const int physicalTag : group.physicalTags)
+    {
+      if (!writeLeInt32(file, physicalTag))
+      {
+        return false;
+      }
+    }
+    if (!writeLeSize(file, 0))
     {
       return false;
     }
@@ -457,9 +758,18 @@ bool writeMsh41Binary(QFile& file, const ExportPlan& plan)
       ? 0 : boundary->second.size();
     if (!writeLeInt32(file, group.entityTag)
         || !writeBinaryBounds(file, boundsFor(group, plan.nodesById))
-        || !writeLeSize(file, 1)
-        || !writeLeInt32(file, static_cast<std::int32_t>(group.regionId))
-        || !writeLeSize(file, boundaryCount))
+        || !writeLeSize(file, group.physicalTags.size()))
+    {
+      return false;
+    }
+    for (const int physicalTag : group.physicalTags)
+    {
+      if (!writeLeInt32(file, physicalTag))
+      {
+        return false;
+      }
+    }
+    if (!writeLeSize(file, boundaryCount))
     {
       return false;
     }

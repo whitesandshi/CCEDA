@@ -1941,6 +1941,7 @@ int main(int argc, char* argv[])
 
   std::vector<std::string> diagnosticLog;
   std::vector<int> importedVolumeTags;
+  std::vector<int> importedSurfaceTags;
   const std::string nativeInputPath = QFile::encodeName(*inputPath).toStdString();
   const auto importRun = guard.runMonitored(
     "loading-geometry", 15, [&](QString& workError) -> bool {
@@ -1960,6 +1961,18 @@ int main(int argc, char* argv[])
           importedVolumeTags.push_back(tag);
         }
       }
+      gmsh::vectorpair importedSurfaces;
+      gmsh::model::getEntities(importedSurfaces, 2);
+      importedSurfaceTags.clear();
+      importedSurfaceTags.reserve(importedSurfaces.size());
+      for (const auto& [dim, tag] : importedSurfaces)
+      {
+        if (dim == 2 && tag > 0)
+        {
+          importedSurfaceTags.push_back(tag);
+        }
+      }
+      std::sort(importedSurfaceTags.begin(), importedSurfaceTags.end());
       drainGmshLogger(diagnosticLog);
       gmsh::logger::stop();
       if (importedVolumeTags.empty())
@@ -2037,6 +2050,78 @@ int main(int argc, char* argv[])
     }
   }
 
+  std::unordered_map<int, std::string> surfaceTagToFaceId;
+  QJsonArray serializedFaces;
+  if (!parsedGeometryMap.brepFaces.empty())
+  {
+    std::unordered_map<std::uint64_t, std::vector<int>> expectedSurfaceTagsByRegion;
+    for (const auto& face : parsedGeometryMap.brepFaces)
+    {
+      if (face.brepFaceIndex > static_cast<std::uint64_t>((std::numeric_limits<int>::max)()))
+      {
+        return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED", "preparing-topology",
+          "Snapshot BREP face index exceeds the Gmsh entity tag range");
+      }
+      const int faceTag = static_cast<int>(face.brepFaceIndex);
+      for (const std::uint64_t rId : face.regionIds)
+      {
+        expectedSurfaceTagsByRegion[rId].push_back(faceTag);
+      }
+    }
+    for (auto& [rId, tags] : expectedSurfaceTagsByRegion)
+    {
+      std::sort(tags.begin(), tags.end());
+    }
+
+    bool surfaceTopologyExact =
+      importedSurfaceTags.size() == parsedGeometryMap.brepFaces.size();
+    for (std::size_t idx = 0; surfaceTopologyExact && idx < importedSurfaceTags.size(); ++idx)
+    {
+      if (importedSurfaceTags[idx] != static_cast<int>(idx + 1))
+      {
+        surfaceTopologyExact = false;
+      }
+    }
+    for (const MappedRegion& mapped : mappedRegions)
+    {
+      if (!surfaceTopologyExact)
+      {
+        break;
+      }
+      const auto found = expectedSurfaceTagsByRegion.find(mapped.region->regionId);
+      if (found == expectedSurfaceTagsByRegion.end()
+        || found->second != mapped.surfaceTags)
+      {
+        surfaceTopologyExact = false;
+      }
+    }
+    if (!surfaceTopologyExact)
+    {
+      return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED", "preparing-topology",
+        QString("Gmsh SDK imported %1 surface(s) from input.brep that do not match the %2 sealed BREP face(s)")
+          .arg(static_cast<qulonglong>(importedSurfaceTags.size()))
+          .arg(static_cast<qulonglong>(parsedGeometryMap.brepFaces.size())));
+    }
+
+    surfaceTagToFaceId.reserve(parsedGeometryMap.brepFaces.size());
+    for (const auto& face : parsedGeometryMap.brepFaces)
+    {
+      const int sTag = static_cast<int>(face.brepFaceIndex);
+      surfaceTagToFaceId.emplace(sTag, face.sourceFaceGeometryId.toStdString());
+      QJsonArray regionIdArray;
+      for (const std::uint64_t rId : face.regionIds)
+      {
+        regionIdArray.append(static_cast<qint64>(rId));
+      }
+      serializedFaces.append(QJsonObject{
+        {"gmshSurfaceEntityTag", sTag},
+        {"brepFaceIndex", static_cast<qint64>(face.brepFaceIndex)},
+        {"sourceFaceGeometryId", face.sourceFaceGeometryId},
+        {"regionIds", regionIdArray},
+      });
+    }
+  }
+
   applyMeshGenerationOptions(effectiveSettings);
 
   cceda::domain::MeshModel neutralMesh;
@@ -2049,6 +2134,29 @@ int main(int argc, char* argv[])
   neutralMesh.conformity = parsedGeometryMap.mode == "conformal-multi-region"
     ? cceda::domain::MeshConformity::Conformal
     : cceda::domain::MeshConformity::NonConformal;
+
+  std::unordered_map<std::string, cceda::domain::MeshGeometryIdIndex> internCache;
+  const auto internCached = [&](const std::string& id) -> cceda::domain::MeshGeometryIdIndex {
+    const auto found = internCache.find(id);
+    if (found != internCache.end())
+    {
+      return found->second;
+    }
+    const auto index = neutralMesh.internGeometryId(id);
+    internCache.emplace(id, index);
+    return index;
+  };
+  const auto surfaceGeomIndexForTag =
+    [&](int sTag, cceda::domain::MeshGeometryIdIndex fallback) -> cceda::domain::MeshGeometryIdIndex {
+      if (surfaceTagToFaceId.empty())
+      {
+        return fallback;
+      }
+      const auto found = surfaceTagToFaceId.find(sTag);
+      return found != surfaceTagToFaceId.end()
+        ? internCached(found->second)
+        : cceda::domain::NoMeshGeometryId;
+    };
 
   std::uint64_t totalTriangles = 0;
   std::uint64_t totalTetrahedra = 0;
@@ -2087,7 +2195,19 @@ int main(int argc, char* argv[])
       }
 
       const std::string solidIdStd = mapped.region->solidGeometryId.toStdString();
-      const auto solidGeomIndex = neutralMesh.internGeometryId(solidIdStd);
+      const auto solidGeomIndex = internCached(solidIdStd);
+      std::vector<std::pair<int, cceda::domain::MeshGeometryIdIndex>> surfaceGeomPairs;
+      surfaceGeomPairs.reserve(mapped.surfaceTags.size());
+      for (const int sTag : mapped.surfaceTags)
+      {
+        const auto faceIdx = surfaceGeomIndexForTag(sTag, solidGeomIndex);
+        if (faceIdx == cceda::domain::NoMeshGeometryId)
+        {
+          return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED", "preparing-topology",
+            QString("Gmsh surface tag %1 has no mapped source Face GeometryId").arg(sTag));
+        }
+        surfaceGeomPairs.emplace_back(sTag, faceIdx);
+      }
       std::uint64_t solidTriangles = 0;
       std::uint64_t solidTetrahedra = 0;
       const std::size_t nodesBefore = neutralMesh.nodes.size();
@@ -2120,11 +2240,11 @@ int main(int argc, char* argv[])
           }
 
           std::unordered_map<std::size_t, cceda::domain::MeshNodeId> localNodeMap;
-          for (const int sTag : mapped.surfaceTags)
+          for (const auto& [sTag, faceGeomIndex] : surfaceGeomPairs)
           {
             if (!appendEntityElements(
                   2, sTag, GmshElementTypeTriangle3, mapped.region->regionId,
-                  solidGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
+                  faceGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
                   nextNodeId, nextElementId, neutralMesh, solidTriangles, workError))
             {
               drainGmshLogger(diagnosticLog);
@@ -2277,7 +2397,7 @@ int main(int argc, char* argv[])
         for (const MappedRegion& mapped : mappedRegions)
         {
           const std::string solidIdStd = mapped.region->solidGeometryId.toStdString();
-          const auto solidGeomIndex = neutralMesh.internGeometryId(solidIdStd);
+          const auto solidGeomIndex = internCached(solidIdStd);
           std::uint64_t regionTriangles = 0;
           std::uint64_t regionTetrahedra = 0;
 
@@ -2287,9 +2407,18 @@ int main(int argc, char* argv[])
             {
               continue;
             }
+            const auto faceGeomIndex = surfaceGeomIndexForTag(sTag, solidGeomIndex);
+            if (faceGeomIndex == cceda::domain::NoMeshGeometryId)
+            {
+              workError = QString("Gmsh surface tag %1 has no mapped source Face GeometryId")
+                .arg(sTag);
+              drainGmshLogger(diagnosticLog);
+              gmsh::logger::stop();
+              return false;
+            }
             if (!appendEntityElements(
                   2, sTag, GmshElementTypeTriangle3, mapped.region->regionId,
-                  solidGeomIndex, cceda::domain::NoMeshGeometryId, nodeLookup,
+                  faceGeomIndex, cceda::domain::NoMeshGeometryId, nodeLookup,
                   sharedNodeMap, nextNodeId, nextElementId, neutralMesh,
                   regionTriangles, workError))
             {
@@ -2439,7 +2568,7 @@ int main(int argc, char* argv[])
     return *cancelled;
   }
 
-  const QJsonObject geometryMapResult{
+  QJsonObject geometryMapResult{
     {"schema", QJsonObject{
       {"name", "cceda.geometry-map-result"},
       {"major", 0},
@@ -2450,6 +2579,10 @@ int main(int argc, char* argv[])
     {"mode", parsedGeometryMap.mode},
     {"regions", serializedRegions},
   };
+  if (!serializedFaces.isEmpty())
+  {
+    geometryMapResult.insert("faces", serializedFaces);
+  }
   if (!writeJsonAtomically(geometryMapResultPath, geometryMapResult, error))
   {
     removePublishedArtifacts();

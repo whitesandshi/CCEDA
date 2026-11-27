@@ -33,6 +33,14 @@ struct GeometryMapSharedFaceCandidate
   std::vector<std::uint64_t> regionIds;
 };
 
+struct GeometryMapBrepFace
+{
+  std::uint64_t brepFaceIndex = 0;
+  QString sourceFaceGeometryId;
+  QStringList sourceFaceGeometryIds;
+  std::vector<std::uint64_t> regionIds;
+};
+
 struct GeometryMapExclusion
 {
   QString geometryId;
@@ -48,6 +56,7 @@ struct GeometryMap
   QString canonicalUnit;
   bool transformsBaked = false;
   std::vector<GeometryMapRegion> regions;
+  std::vector<GeometryMapBrepFace> brepFaces;
   std::vector<GeometryMapSharedFaceCandidate> sharedFaceCandidates;
   std::vector<GeometryMapExclusion> exclusions;
 };

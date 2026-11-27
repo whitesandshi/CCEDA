@@ -48,6 +48,14 @@ struct GeometrySnapshotSharedFaceCandidate
   std::vector<std::uint64_t> regionIds;
 };
 
+struct GeometrySnapshotBrepFace
+{
+  std::uint64_t brepFaceIndex = 0;
+  std::string sourceFaceGeometryId;
+  std::vector<std::string> sourceFaceGeometryIds;
+  std::vector<std::uint64_t> regionIds;
+};
+
 struct GeometrySnapshot
 {
   int schemaMajor = GeometryMapSchemaMajor;
@@ -62,6 +70,7 @@ struct GeometrySnapshot
   std::string geometryMapSha256;
   std::uint64_t totalBytes = 0;
   std::vector<GeometrySnapshotRegion> regions;
+  std::vector<GeometrySnapshotBrepFace> brepFaces;
   std::vector<GeometrySnapshotSharedFaceCandidate> sharedFaceCandidates;
   std::vector<GeometrySnapshotExclusion> exclusions;
 };

@@ -308,8 +308,8 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Implement per-Solid fault isolation in `IndependentSolids` mode so individual Solid failures report exact `GeometryId` diagnostics without failing healthy Solids.
 
 ### 5. Face-Level Association & Boundary Physical Groups
-- [ ] Preserve source `Face` `GeometryId` associations on `Triangle3` surface and interface elements across Worker output, `MeshModel`, `meshbin`, and `.cceda` packages.
-- [ ] Emit deterministic 2D Surface Physical Groups in `GmshMsh41MeshExporter` for downstream solver boundary-condition assignment.
+- [x] Preserve source `Face` `GeometryId` associations on `Triangle3` surface and interface elements across Worker output, `MeshModel`, `meshbin`, and `.cceda` packages.
+- [x] Emit deterministic 2D Surface Physical Groups in `GmshMsh41MeshExporter` for downstream solver boundary-condition assignment.
 
 ### 6. Core Large-File Modularization
 - [ ] Refactor `GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, and `ProjectPackage.cpp` into focused sub-modules while keeping all existing CTest suites green.

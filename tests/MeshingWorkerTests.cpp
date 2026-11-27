@@ -346,9 +346,10 @@ bool multiRegionWorkerPublishesEverySolid(
     if (!mapResult.open(QIODevice::ReadOnly)) {
         return false;
     }
-    const QJsonArray mappedRegions =
-        QJsonDocument::fromJson(mapResult.readAll()).object()
-            .value("regions").toArray();
+    const QJsonObject mapResultObj =
+        QJsonDocument::fromJson(mapResult.readAll()).object();
+    const QJsonArray mappedRegions = mapResultObj.value("regions").toArray();
+    const QJsonArray mappedFaces = mapResultObj.value("faces").toArray();
     QHash<quint64, QString> expectedSolids;
     for (const QJsonValue& value : mappedRegions) {
         const QJsonObject region = value.toObject();
@@ -363,9 +364,26 @@ bool multiRegionWorkerPublishesEverySolid(
         }
         expectedSolids.insert(regionId, solidId);
     }
+    QHash<quint64, std::set<std::string>> expectedFacesByRegion;
+    std::set<std::string> sharedInterfaceFaces;
+    for (const QJsonValue& value : mappedFaces) {
+        const QJsonObject face = value.toObject();
+        const std::string faceId =
+            face.value("sourceFaceGeometryId").toString().toStdString();
+        const QJsonArray faceRegions = face.value("regionIds").toArray();
+        if (faceId.empty() || faceRegions.isEmpty()) {
+            return false;
+        }
+        if (faceRegions.size() >= 2) {
+            sharedInterfaceFaces.insert(faceId);
+        }
+        for (const QJsonValue& rVal : faceRegions) {
+            expectedFacesByRegion[static_cast<quint64>(rVal.toInteger())].insert(faceId);
+        }
+    }
 
     QFile meshBinary(root.filePath("output/result.meshbin"));
-    if (mappedRegions.size() != 2
+    if (mappedRegions.size() != 2 || mappedFaces.isEmpty()
         || !meshBinary.open(QIODevice::ReadOnly)) {
         return false;
     }
@@ -374,13 +392,44 @@ bool multiRegionWorkerPublishesEverySolid(
     const auto decoded = cceda::meshing::readMeshBinary(
         std::vector<std::uint8_t>(begin, begin + bytes.size()),
         cceda::domain::MeshValidationMode::WorkerArtifact);
-    return decoded.succeeded()
-        && decoded.mesh->regions.size() == 2
+    if (!decoded.succeeded()) {
+        return false;
+    }
+    std::set<std::string> observedTriangleFaces;
+    std::set<std::string> observedInterfaceTriangleFaces;
+    if (conformal) {
+        std::set<cceda::domain::MeshNodeId> interfaceNodes;
+        for (const auto& node : decoded.mesh->nodes) {
+            if (std::abs(node.x - 1.0) < 1e-8) {
+                interfaceNodes.insert(node.id);
+            }
+        }
+        for (const auto& element : decoded.mesh->elements) {
+            if (element.type == cceda::domain::MeshElementType::Triangle3
+                && interfaceNodes.count(element.nodeIds[0]) != 0
+                && interfaceNodes.count(element.nodeIds[1]) != 0
+                && interfaceNodes.count(element.nodeIds[2]) != 0) {
+                observedInterfaceTriangleFaces.emplace(
+                    decoded.mesh->elementGeometryId(element));
+            }
+        }
+    }
+    for (const auto& element : decoded.mesh->elements) {
+        if (element.type == cceda::domain::MeshElementType::Triangle3) {
+            observedTriangleFaces.emplace(decoded.mesh->elementGeometryId(element));
+        }
+    }
+    return decoded.mesh->regions.size() == 2
         && (conformal
             ? decoded.mesh->conformity == cceda::domain::MeshConformity::Conformal
                 && expect(hasSharedInterface(*decoded.mesh),
                     "conformal regions must share a single interface triangulation")
+                && expect(!sharedInterfaceFaces.empty()
+                    && observedInterfaceTriangleFaces == sharedInterfaceFaces,
+                    "conformal interface Triangle3 elements must carry the exact shared Face GeometryId")
             : decoded.mesh->conformity == cceda::domain::MeshConformity::NonConformal)
+        && expect(observedTriangleFaces.size() >= (conformal ? 11u : 12u),
+            "Triangle3 elements must retain distinct source CAD Face GeometryIds")
         && std::all_of(decoded.mesh->regions.begin(), decoded.mesh->regions.end(),
             [&](const cceda::domain::MeshRegion& region) {
                 return region.sourceGeometryIds.size() == 1
@@ -389,8 +438,12 @@ bool multiRegionWorkerPublishesEverySolid(
             })
         && std::all_of(decoded.mesh->elements.begin(), decoded.mesh->elements.end(),
             [&](const cceda::domain::MeshElement& element) {
-                return expectedSolids.value(element.regionId).toStdString()
-                    == decoded.mesh->elementGeometryId(element);
+                const std::string geomId(decoded.mesh->elementGeometryId(element));
+                if (element.type == cceda::domain::MeshElementType::Triangle3) {
+                    return expectedFacesByRegion.value(element.regionId).count(geomId) != 0
+                        && geomId != expectedSolids.value(element.regionId).toStdString();
+                }
+                return expectedSolids.value(element.regionId).toStdString() == geomId;
             });
 }
 
@@ -1092,6 +1145,16 @@ int main(int argc, char* argv[])
         mappedRegion.value("regionId").toInteger());
     const std::string mappedSolidId =
         mappedRegion.value("sourceSolidGeometryId").toString().toStdString();
+    const QJsonArray mappedFaces = mapResult.value("faces").toArray();
+    std::set<std::string> mappedFaceIds;
+    for (const QJsonValue& faceVal : mappedFaces) {
+        mappedFaceIds.insert(
+            faceVal.toObject().value("sourceFaceGeometryId").toString().toStdString());
+    }
+    if (!expect(!mappedFaceIds.empty(),
+            "geometry-map-result.json must expose mapped source Face GeometryIds")) {
+        return 1;
+    }
 
     QFile meshBinaryFile(meshBinaryPath);
     if (!expect(meshBinaryFile.open(QIODevice::ReadOnly),
@@ -1134,10 +1197,16 @@ int main(int argc, char* argv[])
                 converted.mesh->elements.begin(),
                 converted.mesh->elements.end(),
                 [&](const cceda::domain::MeshElement& element) {
-                    return element.regionId == mappedRegionId
-                        && converted.mesh->elementGeometryId(element) == mappedSolidId;
+                    const std::string geomId(converted.mesh->elementGeometryId(element));
+                    if (element.regionId != mappedRegionId) {
+                        return false;
+                    }
+                    if (element.type == cceda::domain::MeshElementType::Triangle3) {
+                        return mappedFaceIds.count(geomId) != 0 && geomId != mappedSolidId;
+                    }
+                    return geomId == mappedSolidId;
                 }),
-            "neutral elements are not associated with the mapped source Solid")) {
+            "neutral elements must associate Triangle3 with source Faces and Tetrahedron4 with source Solid")) {
         return 1;
     }
 

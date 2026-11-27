@@ -190,15 +190,31 @@ bool validMapping(const domain::MeshModel& mesh, const domain::GeometryDocument&
       mappedSolids.insert(id);
     }
   }
+  GeometryIds mappedFaces;
+  for (const auto& entity : document.entities)
+  {
+    if (entity.kind == domain::GeometryKind::Face && mappedSolids.count(entity.parentId))
+    { mappedFaces.insert(entity.id); }
+  }
   for (const auto& node : mesh.nodes)
   {
     const std::string_view nodeGeometryId = mesh.nodeGeometryId(node);
-    if (!nodeGeometryId.empty() && !mappedSolids.count(nodeGeometryId)) { return false; }
+    if (!nodeGeometryId.empty()
+      && !mappedSolids.count(nodeGeometryId)
+      && !mappedFaces.count(nodeGeometryId))
+    { return false; }
   }
-  return std::all_of(mesh.elements.begin(), mesh.elements.end(), [&mesh, &regions](const auto& element) {
-    const auto region = regions.find(element.regionId);
-    return region != regions.end() && region->second.count(mesh.elementGeometryId(element)) != 0;
-  });
+  return std::all_of(mesh.elements.begin(), mesh.elements.end(),
+    [&mesh, &regions, &mappedFaces](const auto& element) {
+      const auto region = regions.find(element.regionId);
+      if (region == regions.end()) { return false; }
+      const std::string_view geomId = mesh.elementGeometryId(element);
+      if (element.type == domain::MeshElementType::Triangle3)
+      {
+        return region->second.count(geomId) != 0 || mappedFaces.count(geomId) != 0;
+      }
+      return region->second.count(geomId) != 0;
+    });
 }
 
 bool copyEntry(const ProjectZipReader& archive, const QString& name, qint64 maxBytes,
