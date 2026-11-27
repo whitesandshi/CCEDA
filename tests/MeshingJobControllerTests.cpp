@@ -2,15 +2,22 @@
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryService.h"
 #include "geometry/OccGeometrySnapshotService.h"
+#include "meshing/MeshBinaryCodec.h"
+#include "meshing/MeshQualityJson.h"
+#include "mesh_quality/MeshQuality.h"
 
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QThread>
@@ -237,9 +244,8 @@ bool successfulJobCommitsQualityValidMesh(
       "accepted quality details should remain bounded by unique issue elements")
     && require(QFileInfo(result->manifestPath).isFile(),
       "verified result manifest should exist")
-    && require(QFileInfo(result->intermediateMeshPath).isFile(),
-      "verified intermediate mesh should exist")
-    && require(result->meshSha256.size() == 64, "result should expose the verified digest")
+    && require(result->intermediateMeshPath.isEmpty() && result->meshSha256.isEmpty(),
+      "SDK worker result should not emit an intermediate ASCII MSH path or digest")
     && require(QFileInfo(result->neutralMeshPath).isFile(),
       "verified neutral mesh should exist")
     && require(result->meshBinarySha256.size() == 64,
@@ -346,7 +352,7 @@ bool resourceLimitedJobPreservesExistingMesh(
   const auto previousMeshRevision = project.meshRevision();
   const auto previousFirstElementId = project.currentMesh()->elements.front().id;
   MeshingJobController controller(project, configuration(
-    worker, QCoreApplication::applicationFilePath(), jobs.path()));
+    QCoreApplication::applicationFilePath(), QString{}, jobs.path()));
 
   bool succeeded = false;
   std::optional<MeshingJobFailure> failure;
@@ -397,9 +403,9 @@ bool retryPolicyIsBoundedAndUsesFreshWorkspace(
   cceda::domain::ProjectState project;
   project.commitImportedGeometry();
   MeshingJobController controller(project, configuration(
-    worker, QCoreApplication::applicationFilePath(), jobs.path()));
+    QCoreApplication::applicationFilePath(), QString{}, jobs.path()));
 
-  qputenv("CCEDA_TEST_RETRY_BACKEND", backend.toUtf8());
+  qputenv("CCEDA_TEST_RETRY_WORKER", worker.toUtf8());
   std::optional<ExperimentalMeshingJobResult> result;
   std::optional<MeshingJobFailure> failure;
   QObject::connect(&controller, &MeshingJobController::experimentalSucceeded,
@@ -411,7 +417,7 @@ bool retryPolicyIsBoundedAndUsesFreshWorkspace(
     "retry-job", snapshot, {}, {}, {true, 2}));
   const bool finished = waitUntil(
     [&] { return result.has_value() || failure.has_value(); }, 60'000);
-  qunsetenv("CCEDA_TEST_RETRY_BACKEND");
+  qunsetenv("CCEDA_TEST_RETRY_WORKER");
   if (!require(!rejection.has_value(), "bounded retry job should be accepted")
     || !require(finished, "bounded retry job should reach a terminal state")
     || !require(!failure.has_value(), "approved fallback should recover the job")
@@ -451,9 +457,9 @@ bool automaticRetryIsDisabledByDefault(
   cceda::domain::ProjectState project;
   project.commitImportedGeometry();
   MeshingJobController controller(project, configuration(
-    worker, QCoreApplication::applicationFilePath(), jobs.path()));
+    QCoreApplication::applicationFilePath(), QString{}, jobs.path()));
 
-  qputenv("CCEDA_TEST_RETRY_BACKEND", backend.toUtf8());
+  qputenv("CCEDA_TEST_RETRY_WORKER", worker.toUtf8());
   bool succeeded = false;
   std::optional<MeshingJobFailure> failure;
   QObject::connect(&controller, &MeshingJobController::experimentalSucceeded,
@@ -465,7 +471,7 @@ bool automaticRetryIsDisabledByDefault(
     "retry-disabled-job", snapshot));
   const bool finished = waitUntil(
     [&] { return succeeded || failure.has_value(); }, 30'000);
-  qunsetenv("CCEDA_TEST_RETRY_BACKEND");
+  qunsetenv("CCEDA_TEST_RETRY_WORKER");
   return require(!rejection.has_value(),
       "default retry-policy job should be accepted")
     && require(finished, "default retry-policy job should terminate")
@@ -747,7 +753,7 @@ bool cancelledJobDoesNotPublishOrMutateProject(
   const auto revision = project.geometryRevision();
   MeshingJobController controller(
     project,
-    configuration(worker, QCoreApplication::applicationFilePath(), jobs.path()));
+    configuration(QCoreApplication::applicationFilePath(), QString{}, jobs.path()));
 
   bool cancelAccepted = false;
   bool succeeded = false;
@@ -1000,7 +1006,7 @@ bool optimizationRollsBackWhenInvalidOrWorse(
   const auto initialMeshRevision = project.meshRevision();
   const auto initialNode5 = project.currentMesh()->nodes.at(4);
   MeshingJobController controller(
-    project, configuration(worker, QCoreApplication::applicationFilePath(), jobs.path()));
+    project, configuration(QCoreApplication::applicationFilePath(), QString{}, jobs.path()));
 
   qputenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR", behavior);
   std::optional<MeshOptimizationJobResult> result;
@@ -1102,92 +1108,271 @@ bool optimizationRejectsMissingOrStaleMesh(
 }
 }
 
+int runMockControllerWorker(const QString& workspace)
+{
+  auto send = [](const QString& type, const QString& jobId, const QJsonObject& payload) {
+    static int seq = 0;
+    const QJsonObject msg{
+      {"type", type},
+      {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+      {"messageId", QString::number(++seq)},
+      {"jobId", jobId},
+      {"timestampUtc", "2026-11-28T00:00:00.000Z"},
+      {"payload", payload},
+    };
+    const QByteArray line = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
+    std::fflush(stdout);
+  };
+  auto sha256Hex = [](const QByteArray& bytes) {
+    return QString::fromLatin1(
+      QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+  };
+
+  QFile reqFile(QDir(workspace).filePath("request.json"));
+  if (!reqFile.open(QIODevice::ReadOnly))
+  {
+    return 1;
+  }
+  const QJsonObject request = QJsonDocument::fromJson(reqFile.readAll()).object();
+  const QByteArray retryWorker = qgetenv("CCEDA_TEST_RETRY_WORKER");
+  if (!retryWorker.isEmpty())
+  {
+    const QString algorithm = request.value("settings").toObject().value("algorithm").toString();
+    if (algorithm != "delaunay")
+    {
+      QProcess realWorker;
+      realWorker.setProcessChannelMode(QProcess::ForwardedChannels);
+      realWorker.setInputChannelMode(QProcess::ForwardedInputChannel);
+      realWorker.start(QString::fromUtf8(retryWorker), {"--workspace", workspace});
+      if (!realWorker.waitForStarted(5'000) || !realWorker.waitForFinished(60'000))
+      {
+        realWorker.kill();
+        realWorker.waitForFinished(5'000);
+        return 1;
+      }
+      return realWorker.exitStatus() == QProcess::NormalExit
+        ? realWorker.exitCode() : 1;
+    }
+    send("hello", "", QJsonObject{
+      {"workerVersion", "0.2-mock"},
+      {"buildId", "mock-retry-worker"},
+      {"backendId", "gmsh"},
+      {"backendVersion", "4.15.2"},
+      {"capabilities", QJsonObject{
+        {"dimensions", QJsonArray{3}},
+        {"elementTypes", QJsonArray{"Triangle3", "Tetrahedron4"}},
+        {"modes", QJsonArray{"independent-solids", "conformal-multi-region"}},
+        {"optimization", true},
+        {"quality", true},
+      }},
+    });
+    char lineBuf[8192];
+    if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+    {
+      return 1;
+    }
+    const QString jobId =
+      QJsonDocument::fromJson(QByteArray(lineBuf)).object().value("jobId").toString();
+    QDir().mkpath(QDir(workspace).filePath("logs"));
+    QFile logFile(QDir(workspace).filePath("logs/gmsh.log"));
+    if (logFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    {
+      logFile.write("simulated Delaunay generation failure\n");
+      logFile.close();
+    }
+    send("error", jobId, QJsonObject{
+      {"code", "MESH_VOLUME_GENERATION_FAILED"},
+      {"stage", "generating-volume"},
+      {"summaryKey", "meshing.worker_failed"},
+      {"retryable", true},
+      {"detail", "simulated Delaunay generation failure"},
+    });
+    return 1;
+  }
+
+  const QByteArray optBehavior = qgetenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR");
+  if (!optBehavior.isEmpty() && request.value("jobKind").toString() == "optimize")
+  {
+    send("hello", "", QJsonObject{
+      {"workerVersion", "0.2-mock"},
+      {"buildId", "mock-optimize-worker"},
+      {"backendId", "gmsh"},
+      {"backendVersion", "4.15.2"},
+      {"capabilities", QJsonObject{
+        {"dimensions", QJsonArray{3}},
+        {"elementTypes", QJsonArray{"Triangle3", "Tetrahedron4"}},
+        {"modes", QJsonArray{"independent-solids", "conformal-multi-region"}},
+        {"optimization", true},
+        {"quality", true},
+      }},
+    });
+    char lineBuf[8192];
+    if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+    {
+      return 1;
+    }
+    const QString jobId =
+      QJsonDocument::fromJson(QByteArray(lineBuf)).object().value("jobId").toString();
+
+    QFile inMeshFile(QDir(workspace).filePath("mesh/input.meshbin"));
+    if (!inMeshFile.open(QIODevice::ReadOnly))
+    {
+      return 1;
+    }
+    const QByteArray rawIn = inMeshFile.readAll();
+    const std::vector<std::uint8_t> inVec(
+      reinterpret_cast<const std::uint8_t*>(rawIn.constData()),
+      reinterpret_cast<const std::uint8_t*>(rawIn.constData()) + rawIn.size());
+    const auto decoded = cceda::meshing::readMeshBinary(
+      inVec, cceda::domain::MeshValidationMode::CommittedMesh);
+    if (!decoded.succeeded())
+    {
+      return 1;
+    }
+    cceda::domain::MeshModel mesh = *decoded.mesh;
+    mesh.meshRevision = 0;
+    mesh.backendId = "gmsh";
+    mesh.backendVersion = "4.15.2";
+    mesh.nodes.at(4).z = (optBehavior == "invert") ? -0.5 : 0.005;
+
+    const auto qualityEval = cceda::mesh_quality::evaluateMeshQuality(
+      mesh, cceda::domain::MeshValidationMode::WorkerArtifact);
+    const auto qualityJson =
+      cceda::meshing::writeMeshQualityJson(*qualityEval.report, jobId);
+    const auto meshBin = cceda::meshing::writeMeshBinary(
+      mesh, cceda::domain::MeshValidationMode::WorkerArtifact);
+    if (!qualityEval.succeeded() || !qualityJson.succeeded() || !meshBin.succeeded())
+    {
+      return 1;
+    }
+    const QDir root(workspace);
+    QDir().mkpath(root.filePath("output"));
+    const QByteArray binBytes(
+      reinterpret_cast<const char*>(meshBin.bytes.data()),
+      static_cast<qsizetype>(meshBin.bytes.size()));
+    QFile binOut(root.filePath("output/result.meshbin"));
+    QFile qualOut(root.filePath("output/quality.json"));
+    if (!binOut.open(QIODevice::WriteOnly | QIODevice::Truncate)
+      || binOut.write(binBytes) != binBytes.size()
+      || !qualOut.open(QIODevice::WriteOnly | QIODevice::Truncate)
+      || qualOut.write(qualityJson.bytes) != qualityJson.bytes.size())
+    {
+      return 1;
+    }
+    binOut.close();
+    qualOut.close();
+
+    const QString binSha = sha256Hex(binBytes);
+    const QString qualSha = sha256Hex(qualityJson.bytes);
+    const QJsonObject stats{{"elapsedMilliseconds", 10}, {"peakWorkingSetBytes", 4096}};
+    const QJsonObject manifest{
+      {"experimental", true},
+      {"jobKind", "optimize"},
+      {"format", "gmsh-sdk-neutral-meshbin"},
+      {"jobId", jobId},
+      {"sourceGeometryRevision", request.value("sourceGeometryRevision")},
+      {"targetMeshRevision", request.value("targetMeshRevision")},
+      {"backendId", "gmsh"},
+      {"backendVersion", "4.15.2"},
+      {"meshBinaryPath", "output/result.meshbin"},
+      {"meshBinarySha256", binSha},
+      {"qualityPath", "output/quality.json"},
+      {"qualitySha256", qualSha},
+      {"effectiveOptimization", request.value("optimization")},
+      {"effectiveResourceLimits", request.value("resourceLimits")},
+      {"statistics", stats},
+      {"counts", QJsonObject{{"nodes", 5}, {"elements", 8}, {"triangles", 4}, {"tetrahedra", 4}}},
+    };
+    QFile resOut(root.filePath("output/result.json"));
+    const QByteArray manifestBytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+    if (!resOut.open(QIODevice::WriteOnly | QIODevice::Truncate)
+      || resOut.write(manifestBytes) != manifestBytes.size())
+    {
+      return 1;
+    }
+    resOut.close();
+    send("progress", jobId, QJsonObject{
+      {"stage", "completed"},
+      {"percent", 100},
+      {"messageKey", "meshing.stage.completed"},
+      {"elapsedMilliseconds", 10},
+      {"workingSetBytes", 4096},
+    });
+    send("result", jobId, QJsonObject{
+      {"status", "experimental-success"},
+      {"sourceGeometryRevision", request.value("sourceGeometryRevision")},
+      {"targetMeshRevision", request.value("targetMeshRevision")},
+      {"resultPath", "output/result.json"},
+      {"nodeCount", 5},
+      {"triangleCount", 4},
+      {"tetrahedronCount", 4},
+      {"meshBinarySha256", binSha},
+      {"qualitySha256", qualSha},
+      {"effectiveOptimization", request.value("optimization")},
+      {"effectiveResourceLimits", request.value("resourceLimits")},
+      {"statistics", stats},
+    });
+    return 0;
+  }
+
+  // Slow / cooperative-cancel mock worker for resource-limit-job and cancel-job.
+  send("hello", "", QJsonObject{
+    {"workerVersion", "0.2-mock"},
+    {"buildId", "mock-slow-worker"},
+    {"backendId", "gmsh"},
+    {"backendVersion", "4.15.2"},
+    {"capabilities", QJsonObject{
+      {"dimensions", QJsonArray{3}},
+      {"elementTypes", QJsonArray{"Triangle3", "Tetrahedron4"}},
+      {"modes", QJsonArray{"independent-solids", "conformal-multi-region"}},
+      {"optimization", true},
+      {"quality", true},
+    }},
+  });
+  char lineBuf[8192];
+  if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+  {
+    return 1;
+  }
+  const QString jobId =
+    QJsonDocument::fromJson(QByteArray(lineBuf)).object().value("jobId").toString();
+  send("progress", jobId, QJsonObject{
+    {"stage", "generating-volume"},
+    {"percent", 35},
+    {"messageKey", "meshing.stage.generating-volume"},
+    {"elapsedMilliseconds", 10},
+    {"workingSetBytes", 4096},
+  });
+  if (workspace.contains("cancel-job"))
+  {
+    if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+    {
+      return 1;
+    }
+    const QJsonObject cancelMsg = QJsonDocument::fromJson(QByteArray(lineBuf)).object();
+    const QJsonObject cancelPayload = cancelMsg.value("payload").toObject();
+    send("cancelAck", jobId, QJsonObject{
+      {"reason", cancelPayload.value("reason").toString()},
+      {"deadlineUtc", cancelPayload.value("deadlineUtc").toString()},
+    });
+    send("cancelled", jobId, QJsonObject{
+      {"reason", cancelPayload.value("reason").toString()},
+      {"stage", "generating-volume"},
+      {"forced", false},
+    });
+    return 0;
+  }
+  QThread::msleep(10'000);
+  return 1;
+}
+
 int main(int argc, char* argv[])
 {
   QCoreApplication application(argc, argv);
-  if (argc == 2
-    && (QString::fromLocal8Bit(argv[1]) == "-version"
-      || QString::fromLocal8Bit(argv[1]) == "--version"))
+  if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == "--workspace")
   {
-    std::fputs("4.13.1\n", stdout);
-    return 0;
-  }
-  if (application.arguments().contains("-3"))
-  {
-    const QByteArray retryBackend = qgetenv("CCEDA_TEST_RETRY_BACKEND");
-    if (!retryBackend.isEmpty())
-    {
-      const QStringList arguments = application.arguments().mid(1);
-      const qsizetype algorithmIndex = arguments.indexOf("-algo");
-      if (algorithmIndex >= 0 && algorithmIndex + 1 < arguments.size()
-        && arguments[algorithmIndex + 1] == "del3d")
-      {
-        std::fputs("simulated Delaunay generation failure\n", stderr);
-        return 1;
-      }
-      QProcess backendProcess;
-      backendProcess.setProcessChannelMode(QProcess::ForwardedChannels);
-      backendProcess.start(QString::fromUtf8(retryBackend), arguments);
-      if (!backendProcess.waitForStarted(5'000)
-        || !backendProcess.waitForFinished(60'000))
-      {
-        backendProcess.kill();
-        backendProcess.waitForFinished(5'000);
-        return 1;
-      }
-      return backendProcess.exitStatus() == QProcess::NormalExit
-        ? backendProcess.exitCode() : 1;
-    }
-    QThread::msleep(10'000);
-    return 1;
-  }
-  if (application.arguments().contains("-optimize"))
-  {
-    const QByteArray behavior = qgetenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR");
-    if (!behavior.isEmpty() && argc >= 2)
-    {
-      const QString geoPath = QString::fromLocal8Bit(argv[1]);
-      QFile geoFile(geoPath);
-      if (!geoFile.open(QIODevice::ReadOnly))
-      {
-        return 1;
-      }
-      const QString geoText = QString::fromUtf8(geoFile.readAll());
-      const qsizetype saveIdx = geoText.lastIndexOf("Save \"");
-      const qsizetype saveEnd = geoText.indexOf('"', saveIdx + 6);
-      if (saveIdx < 0 || saveEnd < 0)
-      {
-        return 1;
-      }
-      const QString outPath = geoText.mid(saveIdx + 6, saveEnd - (saveIdx + 6));
-      // Write a deterministic MSH 4.1 matching makeOptimizableTetrahedralMesh
-      // with node 5 altered to either invert (z=-0.5) or degrade dihedral angle (z=0.005).
-      const double node5z = (behavior == "invert") ? -0.5 : 0.005;
-      const QByteArray msh = QString(
-        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n"
-        "$Entities\n0 0 1 1\n"
-        "1 0 0 0 1 1 1 0 0\n"
-        "1 0 0 0 1 1 1 0 1 1\n"
-        "$EndEntities\n"
-        "$Nodes\n2 5 1 5\n"
-        "2 1 0 4\n1\n2\n3\n4\n"
-        "0 0 0\n1 0 0\n0 1 0\n0 0 1\n"
-        "3 1 0 1\n5\n"
-        "0.1 0.1 %1\n"
-        "$EndNodes\n"
-        "$Elements\n2 8 1 8\n"
-        "2 1 2 4\n1 1 3 2\n2 1 2 4\n3 2 3 4\n4 3 1 4\n"
-        "3 1 4 4\n5 1 2 3 5\n6 1 2 5 4\n7 2 3 5 4\n8 3 1 5 4\n"
-        "$EndElements\n").arg(node5z, 0, 'g', 17).toUtf8();
-      QFile outFile(outPath);
-      if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
-      {
-        return 1;
-      }
-      outFile.write(msh);
-      outFile.close();
-      return 0;
-    }
+    return runMockControllerWorker(QString::fromLocal8Bit(argv[2]));
   }
   if (argc != 4)
   {

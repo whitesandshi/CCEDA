@@ -5,7 +5,9 @@
 #include "meshing/MeshBinaryCodec.h"
 #include "meshing/MeshQualityJson.h"
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <QCoreApplication>
@@ -19,11 +21,17 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <STEPControl_Writer.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_FormatVersion.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <gp_Pnt.hxx>
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <filesystem>
 #include <map>
@@ -386,6 +394,308 @@ bool multiRegionWorkerPublishesEverySolid(
             });
 }
 
+bool writeIdenticalAabbTwoSolidStep(const QString& path)
+{
+    // Two distinct Solids with the exact same outer AABB [0,0,0]->[4,4,4]:
+    // previously failed AABB bounds matching in resolveGeometryMapMapping.
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, BRepPrimAPI_MakeBox(
+        gp_Pnt(0.0, 0.0, 0.0), 4.0, 4.0, 4.0).Solid());
+    const TopoDS_Shape outerShell = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 4.0, 4.0, 4.0).Solid(),
+        BRepPrimAPI_MakeBox(gp_Pnt(1.0, 1.0, 1.0), 2.0, 2.0, 2.0).Solid()).Shape();
+    builder.Add(compound, outerShell);
+    STEPControl_Writer writer;
+    const QByteArray nativePath = QFile::encodeName(path);
+    return writer.Transfer(compound, STEPControl_AsIs) == IFSelect_RetDone
+        && writer.Write(nativePath.constData()) == IFSelect_RetDone;
+}
+
+bool identicalAabbSolidsMapExactlyByDimTag(const QString& workerPath)
+{
+    QTemporaryDir source(QDir::current().filePath(
+        "cceda-worker-same-aabb-source-XXXXXX"));
+    QTemporaryDir workspace(QDir::current().filePath(
+        "cceda-worker-same-aabb-job-XXXXXX"));
+    const QString stepPath = QDir(source.path()).filePath("same-aabb.step");
+    if (!source.isValid() || !workspace.isValid()
+        || !writeIdenticalAabbTwoSolidStep(stepPath)
+        || !writeRequest(workspace.path(), stepPath, {},
+            cceda::domain::MeshGenerationMode::IndependentSolids)) {
+        return false;
+    }
+
+    const QJsonObject ack{
+        {"type", "helloAck"},
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"messageId", "same-aabb-main"},
+        {"jobId", "worker-test-job"},
+        {"timestampUtc", "2026-11-28T00:00:00.000Z"},
+        {"payload", QJsonObject{
+            {"workspace", QDir::cleanPath(workspace.path())},
+            {"mainBuildId", "worker-test"},
+        }},
+    };
+    const QDir root(workspace.path());
+    const QString inputPath = root.filePath("same-aabb-input.ndjson");
+    const QString outputPath = root.filePath("same-aabb-output.ndjson");
+    QFile input(inputPath);
+    const QByteArray ackLine =
+        QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n';
+    if (!input.open(QIODevice::WriteOnly)
+        || input.write(ackLine) != ackLine.size()) {
+        return false;
+    }
+    input.close();
+
+    QProcess worker;
+    worker.setStandardInputFile(inputPath);
+    worker.setStandardOutputFile(outputPath);
+    worker.start(workerPath, {"--workspace", workspace.path()});
+    if (!worker.waitForStarted(5000) || !worker.waitForFinished(30000)
+        || worker.exitStatus() != QProcess::NormalExit
+        || worker.exitCode() != 0) {
+        worker.kill();
+        worker.waitForFinished(5000);
+        QFile output(outputPath);
+        output.open(QIODevice::ReadOnly);
+        std::cerr << "Identical-AABB Worker failed: "
+                  << output.readAll().toStdString() << '\n';
+        return false;
+    }
+
+    QFile mapResult(root.filePath("output/geometry-map-result.json"));
+    if (!mapResult.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonArray mappedRegions =
+        QJsonDocument::fromJson(mapResult.readAll()).object()
+            .value("regions").toArray();
+    QSet<int> volumeTags;
+    for (const QJsonValue& value : mappedRegions) {
+        const QJsonArray tags = value.toObject().value("gmshVolumeEntityTags").toArray();
+        if (tags.size() != 1) {
+            return false;
+        }
+        volumeTags.insert(tags.first().toInt());
+    }
+    return mappedRegions.size() == 2 && volumeTags.size() == 2;
+}
+
+bool independentModeIsolatesDefectiveSolid(const QString& workerPath)
+{
+    QTemporaryDir workspace(QDir::current().filePath(
+        "cceda-worker-fault-isolation-XXXXXX"));
+    if (!workspace.isValid()) {
+        return false;
+    }
+    const QDir root(workspace.path());
+    if (!QDir().mkpath(root.filePath("geometry"))
+        || !QDir().mkpath(root.filePath("output"))
+        || !QDir().mkpath(root.filePath("logs"))) {
+        return false;
+    }
+
+    // Build a 2-Solid BREP: Solid 1 is an unclosed open-shell Solid (fails 3D
+    // volume meshing), Solid 2 is a healthy 1x1x1 box.
+    BRep_Builder builder;
+    TopoDS_Shell brokenShell;
+    builder.MakeShell(brokenShell);
+    const TopoDS_Solid templateBox =
+        BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 1.0, 1.0, 1.0).Solid();
+    int addedFaces = 0;
+    for (TopExp_Explorer exp(templateBox, TopAbs_FACE); exp.More(); exp.Next()) {
+        if (addedFaces++ < 2) {
+            builder.Add(brokenShell, TopoDS::Face(exp.Current()));
+        }
+    }
+    TopoDS_Solid brokenSolid;
+    builder.MakeSolid(brokenSolid);
+    builder.Add(brokenSolid, brokenShell);
+
+    const TopoDS_Solid healthySolid =
+        BRepPrimAPI_MakeBox(gp_Pnt(5.0, 0.0, 0.0), 1.0, 1.0, 1.0).Solid();
+
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, brokenSolid);
+    builder.Add(compound, healthySolid);
+
+    const QString brepPath = root.filePath("geometry/input.brep");
+    {
+        std::ofstream brepOut(
+            QFile::encodeName(brepPath).constData(),
+            std::ios::binary | std::ios::trunc);
+        if (!brepOut.is_open()) {
+            return false;
+        }
+        BRepTools::Write(compound, brepOut, false, false, TopTools_FormatVersion_CURRENT);
+        brepOut.flush();
+        if (!brepOut) {
+            return false;
+        }
+    }
+
+    const QJsonArray identityMatrix{
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    };
+    const QJsonObject geometryMap{
+        {"schema", QJsonObject{{"name", "cceda.geometry-map"}, {"major", 0}, {"minor", 2}}},
+        {"sourceGeometryRevision", 1},
+        {"mode", "independent-solids"},
+        {"canonicalUnit", "mm"},
+        {"transformsBaked", false},
+        {"regions", QJsonArray{
+            QJsonObject{
+                {"regionId", 1},
+                {"brepSolidIndex", 1},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-1"},
+                {"sourceSolidGeometryId", "solid-defective-1"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-def-1"}},
+                {"brepBoundsMm", QJsonArray{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+            QJsonObject{
+                {"regionId", 2},
+                {"brepSolidIndex", 2},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-2"},
+                {"sourceSolidGeometryId", "solid-healthy-2"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-ok-1"}},
+                {"brepBoundsMm", QJsonArray{5.0, 0.0, 0.0, 6.0, 1.0, 1.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+        }},
+        {"sharedFaceCandidates", QJsonArray{}},
+        {"excluded", QJsonArray{}},
+    };
+    const QString mapPath = root.filePath("geometry/geometry-map.json");
+    QFile mapFile(mapPath);
+    const QByteArray mapBytes = QJsonDocument(geometryMap).toJson(QJsonDocument::Indented);
+    if (!mapFile.open(QIODevice::WriteOnly) || mapFile.write(mapBytes) != mapBytes.size()) {
+        return false;
+    }
+    mapFile.close();
+
+    const QJsonObject request{
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"jobId", "fault-isolation-job"},
+        {"sourceGeometryRevision", 1},
+        {"geometry", QJsonObject{
+            {"schema", QJsonObject{{"major", 0}, {"minor", 2}}},
+            {"mode", "independent-solids"},
+            {"canonicalUnit", "mm"},
+            {"brep", QJsonObject{{"path", "geometry/input.brep"}, {"sha256", sha256(brepPath)}}},
+            {"map", QJsonObject{{"path", "geometry/geometry-map.json"}, {"sha256", sha256(mapPath)}}},
+        }},
+        {"output", QJsonObject{
+            {"meshBinaryPath", "output/result.meshbin"},
+            {"geometryMapResultPath", "output/geometry-map-result.json"},
+            {"qualityPath", "output/quality.json"},
+            {"resultPath", "output/result.json"},
+        }},
+        {"settings", QJsonObject{
+            {"minimumSizeMm", 0.0},
+            {"maximumSizeMm", 0.0},
+            {"curvatureElementsPerCircle", 0},
+            {"optimizeTetrahedra", false},
+            {"maximumThreads", 1},
+            {"algorithm", "delaunay"},
+        }},
+        {"resourceLimits", QJsonObject{
+            {"maximumElapsedMilliseconds", 60000},
+            {"maximumWorkingSetBytes", 0},
+        }},
+    };
+    QFile reqFile(root.filePath("request.json"));
+    const QByteArray reqBytes = QJsonDocument(request).toJson(QJsonDocument::Indented);
+    if (!reqFile.open(QIODevice::WriteOnly) || reqFile.write(reqBytes) != reqBytes.size()) {
+        return false;
+    }
+    reqFile.close();
+
+    const QJsonObject ack{
+        {"type", "helloAck"},
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"messageId", "fault-main"},
+        {"jobId", "fault-isolation-job"},
+        {"timestampUtc", "2026-11-28T00:00:00.000Z"},
+        {"payload", QJsonObject{
+            {"workspace", QDir::cleanPath(workspace.path())},
+            {"mainBuildId", "worker-test"},
+        }},
+    };
+    const QString inputPath = root.filePath("fault-input.ndjson");
+    const QString outputPath = root.filePath("fault-output.ndjson");
+    QFile inFile(inputPath);
+    const QByteArray ackLine = QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n';
+    if (!inFile.open(QIODevice::WriteOnly) || inFile.write(ackLine) != ackLine.size()) {
+        return false;
+    }
+    inFile.close();
+
+    QProcess worker;
+    worker.setStandardInputFile(inputPath);
+    worker.setStandardOutputFile(outputPath);
+    worker.start(workerPath, {"--workspace", workspace.path()});
+    if (!worker.waitForStarted(5000) || !worker.waitForFinished(30000)) {
+        worker.kill();
+        worker.waitForFinished(5000);
+        return false;
+    }
+
+    QFile outFile(outputPath);
+    if (!outFile.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QJsonObject errorPayload;
+    while (!outFile.atEnd()) {
+        const QJsonObject message = parseMessage(outFile.readLine());
+        if (message.value("type").toString() == "error") {
+            errorPayload = message.value("payload").toObject();
+        }
+    }
+    QFile logFile(root.filePath("logs/gmsh.log"));
+    QString logText;
+    if (logFile.open(QIODevice::ReadOnly)) {
+        logText = QString::fromUtf8(logFile.readAll());
+    }
+
+    const QJsonArray failedIds = errorPayload.value("sourceGeometryIds").toArray();
+    const QJsonArray succeededIds = errorPayload.value("succeededGeometryIds").toArray();
+    const bool ok = worker.exitCode() != 0
+        && errorPayload.value("code").toString() == "MESH_VOLUME_GENERATION_FAILED"
+        && failedIds.size() == 1
+        && failedIds.first().toString() == "solid-defective-1"
+        && succeededIds.size() == 1
+        && succeededIds.first().toString() == "solid-healthy-2"
+        && errorPayload.value("detail").toString().contains("solid-defective-1")
+        && errorPayload.value("detail").toString().contains("solid-healthy-2")
+        && logText.contains("[Solid solid-defective-1 (region 1)] FAILED:")
+        && logText.contains("[Solid solid-healthy-2 (region 2)] SUCCEEDED:")
+        && !QFileInfo::exists(root.filePath("output/result.meshbin"))
+        && !QFileInfo::exists(root.filePath("output/result.json"));
+    if (!ok) {
+        std::cerr << "Fault isolation failed: exit=" << worker.exitCode()
+                  << " errorPayload="
+                  << QJsonDocument(errorPayload).toJson(QJsonDocument::Compact).toStdString()
+                  << " log=" << logText.toStdString() << '\n';
+    }
+    return ok;
+}
+
 bool rejectsLegacyStepRequest(
     const QString& workerPath,
     const QString& gmshPath,
@@ -509,6 +819,14 @@ int main(int argc, char* argv[])
                 "Worker did not publish a conformal multi-region result")) {
         return 1;
     }
+    if (!expect(identicalAabbSolidsMapExactlyByDimTag(workerPath),
+                "Worker did not resolve identical-AABB Solids via Gmsh SDK dimTag provenance")) {
+        return 1;
+    }
+    if (!expect(independentModeIsolatesDefectiveSolid(workerPath),
+                "IndependentSolids mode did not isolate a defective Solid while meshing healthy Solids")) {
+        return 1;
+    }
     TestWorkspace workspace;
     if (!expect(workspace.isValid(), "temporary workspace is unavailable")
         || !expect(writeRequest(workspace.path(), stepPath), "cannot create Worker request")) {
@@ -624,6 +942,9 @@ int main(int argc, char* argv[])
     if (!expect(hello.value("type").toString() == "hello", "first message must be hello")
         || !expect(hello.value("payload").toObject().value("backendId").toString() == "gmsh",
                    "hello must identify Gmsh")
+        || !expect(hello.value("payload").toObject().value("buildId").toString()
+                       == "gmsh-sdk-adapter",
+                   "hello must identify the Gmsh SDK adapter")
         || !expect(hello.value("payload").toObject().value("capabilities").toObject()
                        .value("optimization").toBool(),
                    "hello must advertise the implemented optimization capability")) {
@@ -678,8 +999,8 @@ int main(int argc, char* argv[])
     const QString meshPath = root.filePath("output/gmsh-intermediate.msh");
     const QString meshBinaryPath = root.filePath("output/result.meshbin");
     if (!expect(result.value("experimental").toBool(), "intermediate result must be marked experimental")
-        || !expect(result.value("format").toString() == "gmsh-msh-4.1-intermediate",
-                   "intermediate format is not explicit")
+        || !expect(result.value("format").toString() == "gmsh-sdk-neutral-meshbin",
+                   "SDK neutral format is not explicit")
         || !expect(result.value("sourceGeometryRevision").toInteger() == 1,
                    "geometry revision must round-trip")
         || !expect(effectiveSettings.value("curvatureElementsPerCircle").toInt() == 24
@@ -699,9 +1020,7 @@ int main(int argc, char* argv[])
                     >= maximumWorkingSetBytes
                 && controlStatistics == statistics,
                    "manifest and control result must agree on terminal resource telemetry")
-        || !expect(QFileInfo::exists(meshPath), "validated intermediate mesh is missing")
-        || !expect(result.value("meshSha256").toString() == sha256(meshPath),
-                   "intermediate mesh hash does not match result")
+        || !expect(!QFileInfo::exists(meshPath), "SDK worker must not emit an ASCII .msh intermediate file")
         || !expect(QFileInfo::exists(meshBinaryPath), "neutral mesh result is missing")
         || !expect(result.value("meshBinaryPath").toString() == "output/result.meshbin",
                    "neutral mesh path does not match the workspace contract")

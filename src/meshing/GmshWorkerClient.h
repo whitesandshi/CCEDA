@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <memory>
@@ -84,6 +85,7 @@ struct GmshWorkerFailure
   QString detail;
   bool retryable = false;
   int exitCode = 0;
+  QStringList sourceGeometryIds;
 };
 
 class GmshWorkerClient final : public QObject

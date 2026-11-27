@@ -25,7 +25,7 @@ geometry healing. Activating a result locates its target(s) in the model tree an
 3D geometry view, and the panel provides `Auto-Heal Safe`, `Repair Issue...`,
 `Undo Repair`, and `Redo Repair` actions.
 
-The sealed `cceda.geometry-map/0.2` input records finite canonical-millimeter bounds for every located snapshot Solid or conformal fragment. The executable Worker reconciles multi-region independent or conformal regions against MSH 4.1 volume bounds without relying on import or tag order.
+The sealed `cceda.geometry-map/0.2` input records deterministic 1-based `brepSolidIndex` entries and finite canonical-millimeter bounds for every located snapshot Solid or conformal fragment. The isolated `cceda_gmsh_worker` links the Gmsh C/C++ SDK directly, imports `input.brep` in-process with exact `dimTag` provenance (supporting nested, concentric, and identical-AABB Solids without ASCII `.msh` scanning or AABB guessing), executes `IndependentSolids` mode with per-Solid fault isolation reporting exact failed and healthy `GeometryId`s, and streams verified `result.meshbin` and `quality.json` outputs back to the main process.
 
 ## Documents
 

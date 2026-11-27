@@ -218,6 +218,70 @@ int runCancellationIgnoringWorker()
   return 0;
 }
 
+int runCooperativeCancelMockWorker()
+{
+  auto send = [](const QString& type, const QString& jobId, const QJsonObject& payload) {
+    static int seq = 0;
+    const QJsonObject msg{
+      {"type", type},
+      {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+      {"messageId", QString::number(++seq)},
+      {"jobId", jobId},
+      {"timestampUtc", "2026-11-28T00:00:00.000Z"},
+      {"payload", payload},
+    };
+    const QByteArray line = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
+    std::fflush(stdout);
+  };
+  send("hello", "", QJsonObject{
+    {"workerVersion", "fake"},
+    {"buildId", "fake"},
+    {"backendId", "gmsh"},
+    {"backendVersion", "4.15.2"},
+    {"capabilities", QJsonObject{
+      {"dimensions", QJsonArray{3}},
+      {"elementTypes", QJsonArray{"Triangle3", "Tetrahedron4"}},
+      {"modes", QJsonArray{"independent-solids"}},
+      {"quality", true},
+    }},
+  });
+  char lineBuf[8192];
+  if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+  {
+    return 1;
+  }
+  const QJsonObject ack = QJsonDocument::fromJson(QByteArray(lineBuf)).object();
+  const QString jobId = ack.value("jobId").toString();
+  send("progress", jobId, QJsonObject{
+    {"stage", "generating-volume"},
+    {"percent", 35},
+    {"messageKey", "meshing.stage.generating-volume"},
+    {"elapsedMilliseconds", 10},
+    {"workingSetBytes", 1024},
+  });
+  if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+  {
+    return 1;
+  }
+  const QJsonObject cancelMsg = QJsonDocument::fromJson(QByteArray(lineBuf)).object();
+  if (cancelMsg.value("type").toString() != "cancel")
+  {
+    return 1;
+  }
+  const QJsonObject cancelPayload = cancelMsg.value("payload").toObject();
+  send("cancelAck", jobId, QJsonObject{
+    {"reason", cancelPayload.value("reason").toString()},
+    {"deadlineUtc", cancelPayload.value("deadlineUtc").toString()},
+  });
+  send("cancelled", jobId, QJsonObject{
+    {"reason", cancelPayload.value("reason").toString()},
+    {"stage", "generating-volume"},
+    {"forced", false},
+  });
+  return 0;
+}
+
 RunOutcome runForcedCancellation(
   const cceda::meshing::GmshWorkerLaunchRequest& request)
 {
@@ -334,11 +398,16 @@ int main(int argc, char* argv[])
     QThread::msleep(10'000);
     return 1;
   }
-  if (argc == 5 && QString::fromLocal8Bit(argv[1]) == "--workspace")
+  if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == "--workspace")
   {
-    if (QString::fromLocal8Bit(argv[2]).contains("force-cancel"))
+    const QString ws = QString::fromLocal8Bit(argv[2]);
+    if (ws.contains("force-cancel") || ws.contains("resource-limit"))
     {
       return runCancellationIgnoringWorker();
+    }
+    if (ws.contains("cooperative-cancel"))
+    {
+      return runCooperativeCancelMockWorker();
     }
     return runIncompatibleWorker();
   }
@@ -399,7 +468,7 @@ int main(int argc, char* argv[])
   }
 
   const RunOutcome success = runClient({
-    workerPath, gmshPath, successWorkspace.path(), "worker-client-test", 1,
+    workerPath, QString{}, successWorkspace.path(), "worker-client-test", 1,
     "client-tests", successLimits,
   });
   if (!expect(!success.timedOut, "valid Worker run timed out")
@@ -444,8 +513,8 @@ int main(int argc, char* argv[])
     return 1;
   }
   const RunOutcome resourceLimited = runClient({
-    workerPath,
     QCoreApplication::applicationFilePath(),
+    QString{},
     resourceWorkspace.path(),
     "worker-client-test",
     1,
@@ -522,8 +591,8 @@ int main(int argc, char* argv[])
     return 1;
   }
   const RunOutcome cooperativeCancelled = runCooperativeCancellation({
-    workerPath,
     QCoreApplication::applicationFilePath(),
+    QString{},
     cooperativeWorkspace.path(),
     "worker-client-test",
     1,

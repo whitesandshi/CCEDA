@@ -1,11 +1,11 @@
 #include "meshing/GeometryMap.h"
-#include "meshing/GmshMsh41Reader.h"
-#include "meshing/GmshMsh41Writer.h"
 #include "meshing/MeshBinaryCodec.h"
 #include "meshing/MeshQualityJson.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
+
+#include <gmsh.h>
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -19,18 +19,27 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QProcess>
 #include <QSaveFile>
 #include <QSet>
-#include <QTextStream>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
+#include <cstdlib>
+#include <exception>
+#include <functional>
 #include <limits>
+#include <map>
 #include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -45,13 +54,46 @@ namespace
 constexpr int ProtocolMajor = 0;
 constexpr int ProtocolMinor = 1;
 constexpr qint64 MaximumJsonBytes = 64 * 1024;
-// MSH 4.1 writes one node and one element block per geometric entity. Large
-// CAD assemblies (for example ABC-dataset STEP models) routinely exceed the
-// previous 100 000-entity budget: a 115 MB BREP produced 643 180 entity
-// blocks. Keep a protective cap against absurd inputs while allowing such
-// models; the reader never materializes per-block state, so memory stays
-// proportional to the retained nodes and elements only.
-constexpr std::uint64_t MaximumMshEntityBlocks = 2'000'000;
+constexpr std::uint64_t MaximumNeutralNodes = 10'000'000;
+constexpr std::uint64_t MaximumNeutralElements = 40'000'000;
+constexpr std::size_t MaximumDiagnosticLogBytes = 2 * 1024 * 1024;
+constexpr int GmshAlgo3DDelaunay = 1;
+constexpr int GmshAlgo3DHxt = 10;
+constexpr int GmshElementTypeTriangle3 = 2;
+constexpr int GmshElementTypeTetrahedron4 = 4;
+
+class GmshSdkSession
+{
+public:
+  GmshSdkSession()
+  {
+    gmsh::initialize(0, nullptr, /*readConfigFiles=*/false, /*run=*/false);
+    gmsh::option::setNumber("General.Terminal", 0.0);
+    gmsh::option::setNumber("General.Verbosity", 4.0);
+    gmsh::option::setNumber("General.AbortOnError", 2.0);
+    initialized_ = true;
+  }
+
+  ~GmshSdkSession()
+  {
+    if (initialized_ && gmsh::isInitialized() != 0)
+    {
+      try
+      {
+        gmsh::finalize();
+      }
+      catch (...)
+      {
+      }
+    }
+  }
+
+  GmshSdkSession(const GmshSdkSession&) = delete;
+  GmshSdkSession& operator=(const GmshSdkSession&) = delete;
+
+private:
+  bool initialized_ = false;
+};
 
 std::optional<std::uint32_t> boundedUnsignedInteger(
   const QJsonValue& value,
@@ -109,210 +151,21 @@ std::optional<cceda::domain::MeshGenerationAlgorithm> meshAlgorithm(
 QString meshAlgorithmId(cceda::domain::MeshGenerationAlgorithm algorithm)
 {
   return algorithm == cceda::domain::MeshGenerationAlgorithm::Hxt
-    ? "hxt" : "delaunay";
-}
-
-QString meshModeId(cceda::domain::MeshGenerationMode mode)
-{
-  return mode == cceda::domain::MeshGenerationMode::ConformalMultiRegion
-    ? QStringLiteral("conformal-multi-region")
-    : QStringLiteral("independent-solids");
+    ? QStringLiteral("hxt")
+    : QStringLiteral("delaunay");
 }
 
 std::vector<std::string> sourceGeometryIds(
   const cceda::meshing::GeometryMapRegion& region)
 {
   const QStringList ids = region.sourceSolidGeometryIds.isEmpty()
-    ? QStringList{region.solidGeometryId} : region.sourceSolidGeometryIds;
+    ? QStringList{region.solidGeometryId}
+    : region.sourceSolidGeometryIds;
   std::vector<std::string> result;
   result.reserve(static_cast<std::size_t>(ids.size()));
   for (const QString& id : ids)
   {
     result.push_back(id.toStdString());
-  }
-  return result;
-}
-
-QString gmshAlgorithmId(cceda::domain::MeshGenerationAlgorithm algorithm)
-{
-  return algorithm == cceda::domain::MeshGenerationAlgorithm::Hxt
-    ? "hxt" : "del3d";
-}
-
-struct MeshCounts
-{
-  qint64 nodes = 0;
-  qint64 elements = 0;
-  qint64 triangles = 0;
-  qint64 tetrahedra = 0;
-  QSet<int> triangleSurfaceEntityTags;
-  QSet<int> tetrahedronVolumeEntityTags;
-  QHash<int, std::array<double, 6>> volumeEntityBounds;
-  QHash<int, QSet<int>> volumeEntitySurfaceTags;
-};
-
-constexpr double GeometryBoundsToleranceMm = 1.0e-6;
-
-bool boundsEqual(
-  const std::array<double, 6>& left,
-  const std::array<double, 6>& right)
-{
-  return std::equal(left.begin(), left.end(), right.begin(),
-    [](double a, double b) {
-      return std::abs(a - b) <= GeometryBoundsToleranceMm;
-    });
-}
-
-struct ResolvedGeometryMapMapping
-{
-  cceda::meshing::GmshMeshMapping meshMapping;
-  QJsonArray serializedRegions;
-};
-
-std::optional<ResolvedGeometryMapMapping> resolveGeometryMapMapping(
-  const cceda::meshing::GeometryMap& geometryMap,
-  const MeshCounts& counts,
-  QString& error)
-{
-  ResolvedGeometryMapMapping result;
-  if (geometryMap.regions.size() == 1)
-  {
-    const cceda::meshing::GeometryMapRegion& region =
-      geometryMap.regions.front();
-    const std::string solidGeometryId = region.solidGeometryId.toStdString();
-    result.meshMapping.regions.push_back({
-      region.regionId,
-      sourceGeometryIds(region),
-    });
-    QList<int> volumeTags = counts.tetrahedronVolumeEntityTags.values();
-    std::sort(volumeTags.begin(), volumeTags.end());
-    QJsonArray serializedVolumeTags;
-    for (const int volumeTag : volumeTags)
-    {
-      if (!counts.volumeEntityBounds.contains(volumeTag))
-      {
-        error = "A meshed Gmsh volume is absent from the Entities section";
-        return std::nullopt;
-      }
-      result.meshMapping.entities.push_back({
-        3, volumeTag, region.regionId, solidGeometryId,
-      });
-      serializedVolumeTags.append(volumeTag);
-    }
-    for (const int surfaceTag : counts.triangleSurfaceEntityTags)
-    {
-      result.meshMapping.entities.push_back({
-        2, surfaceTag, region.regionId, solidGeometryId,
-      });
-    }
-    result.serializedRegions.append(QJsonObject{
-      {"regionId", static_cast<qint64>(region.regionId)},
-      {"sourceSolidGeometryId", region.solidGeometryId},
-      {"sourceSolidGeometryIds", QJsonArray::fromStringList(
-        region.sourceSolidGeometryIds.isEmpty()
-          ? QStringList{region.solidGeometryId} : region.sourceSolidGeometryIds)},
-      {"gmshVolumeEntityTags", serializedVolumeTags},
-    });
-    return result;
-  }
-
-  QSet<int> assignedSurfaceTags;
-  QSet<int> matchedVolumeTags;
-  result.meshMapping.regions.reserve(geometryMap.regions.size());
-  for (const cceda::meshing::GeometryMapRegion& region : geometryMap.regions)
-  {
-    int matchedVolumeTag = 0;
-    double closestDifference = std::numeric_limits<double>::infinity();
-    int closestVolumeTag = 0;
-    for (auto entity = counts.volumeEntityBounds.constBegin();
-      entity != counts.volumeEntityBounds.constEnd(); ++entity)
-    {
-      double difference = 0.0;
-      for (std::size_t component = 0; component < region.brepBoundsMm.size();
-        ++component)
-      {
-        difference = std::max(difference,
-          std::abs(entity.value()[component] - region.brepBoundsMm[component]));
-      }
-      if (difference < closestDifference)
-      {
-        closestDifference = difference;
-        closestVolumeTag = entity.key();
-      }
-      if (!boundsEqual(entity.value(), region.brepBoundsMm))
-      {
-        continue;
-      }
-      if (matchedVolumeTag != 0)
-      {
-        error = "Snapshot region bounds match multiple Gmsh volume entities";
-        return std::nullopt;
-      }
-      matchedVolumeTag = entity.key();
-    }
-    if (matchedVolumeTag == 0
-      || !counts.tetrahedronVolumeEntityTags.contains(matchedVolumeTag)
-      || matchedVolumeTags.contains(matchedVolumeTag))
-    {
-      error = QString(
-        "Snapshot region bounds do not uniquely match a meshed Gmsh volume; "
-        "closest tag %1 differs by %2 mm")
-          .arg(closestVolumeTag)
-          .arg(closestDifference, 0, 'g', 17);
-      return std::nullopt;
-    }
-    const QSet<int> boundarySurfaces =
-      counts.volumeEntitySurfaceTags.value(matchedVolumeTag);
-    if (boundarySurfaces.isEmpty())
-    {
-      error = "Matched Gmsh volume has no boundary Surfaces";
-      return std::nullopt;
-    }
-
-    const std::string solidGeometryId = region.solidGeometryId.toStdString();
-    result.meshMapping.regions.push_back({
-      region.regionId,
-      sourceGeometryIds(region),
-    });
-    result.meshMapping.entities.push_back({
-      3, matchedVolumeTag, region.regionId, solidGeometryId,
-    });
-    for (const int surfaceTag : boundarySurfaces)
-    {
-      if (!counts.triangleSurfaceEntityTags.contains(surfaceTag))
-      {
-        continue;
-      }
-      if (assignedSurfaceTags.contains(surfaceTag))
-      {
-        if (geometryMap.mode == "independent-solids")
-        {
-          error = "A meshed Gmsh Surface belongs to multiple snapshot regions";
-          return std::nullopt;
-        }
-        continue;
-      }
-      assignedSurfaceTags.insert(surfaceTag);
-      result.meshMapping.entities.push_back({
-        2, surfaceTag, region.regionId, solidGeometryId,
-      });
-    }
-    matchedVolumeTags.insert(matchedVolumeTag);
-    result.serializedRegions.append(QJsonObject{
-      {"regionId", static_cast<qint64>(region.regionId)},
-      {"sourceSolidGeometryId", region.solidGeometryId},
-      {"sourceSolidGeometryIds", QJsonArray::fromStringList(
-        region.sourceSolidGeometryIds.isEmpty()
-          ? QStringList{region.solidGeometryId} : region.sourceSolidGeometryIds)},
-      {"gmshVolumeEntityTags", QJsonArray{matchedVolumeTag}},
-    });
-  }
-  if (matchedVolumeTags != counts.tetrahedronVolumeEntityTags
-    || assignedSurfaceTags != counts.triangleSurfaceEntityTags
-    || matchedVolumeTags.size() != counts.volumeEntityBounds.size())
-  {
-    error = "Gmsh entities do not exactly cover the submitted snapshot regions";
-    return std::nullopt;
   }
   return result;
 }
@@ -338,56 +191,47 @@ void sendMessage(const QString& type, const QString& jobId, const QJsonObject& p
   std::fflush(stdout);
 }
 
-int fail(const QString& jobId, const QString& code, const QString& stage, const QString& detail)
+int fail(
+  const QString& jobId,
+  const QString& code,
+  const QString& stage,
+  const QString& detail,
+  const QStringList& failedGeometryIds = {},
+  const QStringList& succeededGeometryIds = {})
 {
   const bool retryable = code == "MESH_SURFACE_GENERATION_FAILED"
     || code == "MESH_VOLUME_GENERATION_FAILED";
-  sendMessage("error", jobId, QJsonObject{
+  QJsonObject payload{
     {"code", code},
     {"stage", stage},
     {"summaryKey", "meshing.worker_failed"},
     {"retryable", retryable},
     {"detail", detail},
-  });
+  };
+  if (!failedGeometryIds.isEmpty())
+  {
+    payload.insert("sourceGeometryIds", QJsonArray::fromStringList(failedGeometryIds));
+  }
+  if (!succeededGeometryIds.isEmpty())
+  {
+    payload.insert("succeededGeometryIds",
+      QJsonArray::fromStringList(succeededGeometryIds));
+  }
+  sendMessage("error", jobId, payload);
   return 1;
 }
 
-std::uint64_t processWorkingSetBytes(QProcess* process)
+std::uint64_t currentWorkingSetBytes()
 {
 #ifdef Q_OS_WIN
-  HANDLE handle = GetCurrentProcess();
-  bool closeHandle = false;
-  if (process != nullptr)
-  {
-    const qint64 processId = process->processId();
-    if (processId <= 0)
-    {
-      return 0;
-    }
-    handle = OpenProcess(
-      PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-      FALSE,
-      static_cast<DWORD>(processId));
-    if (handle == nullptr)
-    {
-      return 0;
-    }
-    closeHandle = true;
-  }
-
   PROCESS_MEMORY_COUNTERS counters{};
   counters.cb = sizeof(counters);
   const bool succeeded = GetProcessMemoryInfo(
-    handle, &counters, static_cast<DWORD>(sizeof(counters))) != FALSE;
-  if (closeHandle)
-  {
-    CloseHandle(handle);
-  }
+    GetCurrentProcess(), &counters, static_cast<DWORD>(sizeof(counters))) != FALSE;
   return succeeded
     ? static_cast<std::uint64_t>(counters.WorkingSetSize)
     : 0;
 #else
-  Q_UNUSED(process);
   return 0;
 #endif
 }
@@ -400,19 +244,14 @@ public:
     elapsed_.start();
   }
 
-  QJsonObject progress(QProcess* backendProcess = nullptr)
+  QJsonObject progress()
   {
-    const std::uint64_t workerBytes = processWorkingSetBytes(nullptr);
-    const std::uint64_t backendBytes = processWorkingSetBytes(backendProcess);
+    const std::uint64_t workerBytes = currentWorkingSetBytes();
     constexpr std::uint64_t MaximumJsonInteger =
-      static_cast<std::uint64_t>(std::numeric_limits<qint64>::max());
-    const std::uint64_t workingSetBytes =
-      workerBytes > MaximumJsonInteger
-        || backendBytes > MaximumJsonInteger - workerBytes
-        ? MaximumJsonInteger
-        : workerBytes + backendBytes;
+      static_cast<std::uint64_t>((std::numeric_limits<qint64>::max)());
+    const std::uint64_t workingSetBytes = (std::min)(workerBytes, MaximumJsonInteger);
     currentWorkingSetBytes_ = workingSetBytes;
-    peakWorkingSetBytes_ = std::max(peakWorkingSetBytes_, workingSetBytes);
+    peakWorkingSetBytes_ = (std::max)(peakWorkingSetBytes_, workingSetBytes);
     return {
       {"elapsedMilliseconds", elapsed_.elapsed()},
       {"workingSetBytes", static_cast<qint64>(workingSetBytes)},
@@ -447,15 +286,14 @@ void sendProgress(
   const QString& jobId,
   const QString& stage,
   int percent,
-  JobTelemetry& telemetry,
-  QProcess* backendProcess = nullptr)
+  JobTelemetry& telemetry)
 {
   QJsonObject payload{
     {"stage", stage},
     {"percent", percent},
     {"messageKey", QString("meshing.stage.%1").arg(stage)},
   };
-  const QJsonObject sample = telemetry.progress(backendProcess);
+  const QJsonObject sample = telemetry.progress();
   payload.insert("elapsedMilliseconds", sample.value("elapsedMilliseconds"));
   payload.insert("workingSetBytes", sample.value("workingSetBytes"));
   sendMessage("progress", jobId, payload);
@@ -582,8 +420,6 @@ private:
     const DWORD inputType = GetFileType(input);
     if (!blocking && inputType == FILE_TYPE_DISK)
     {
-      // Process-level tests can provide a sealed control file containing only
-      // helloAck. Such a file has no live cancellation channel to poll.
       return NativeReadStatus::None;
     }
     DWORD available = 0;
@@ -713,255 +549,6 @@ std::optional<QString> workspacePath(
   return absolute;
 }
 
-QString gmshVersion(const QString& executable, const QString& workspace, QString& error)
-{
-  const QString logPath = QDir(workspace).filePath("logs/gmsh-version.log");
-  if (!QDir().mkpath(QFileInfo(logPath).absolutePath()))
-  {
-    error = "Cannot create Gmsh version log directory";
-    return {};
-  }
-  QProcess process;
-  process.setProcessChannelMode(QProcess::MergedChannels);
-  process.setStandardInputFile(QProcess::nullDevice());
-  process.setStandardOutputFile(logPath, QIODevice::Truncate);
-  process.start(executable, {"-version"}, QIODevice::ReadOnly);
-  if (!process.waitForStarted(5000) || !process.waitForFinished(5000))
-  {
-    error = QString("Cannot execute Gmsh: %1").arg(process.errorString());
-    return {};
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-  {
-    error = QString("Gmsh version probe failed with exit code %1").arg(process.exitCode());
-    return {};
-  }
-  QFile log(logPath);
-  if (!log.open(QIODevice::ReadOnly))
-  {
-    error = QString("Cannot read Gmsh version log: %1").arg(log.errorString());
-    return {};
-  }
-  return QString::fromLocal8Bit(log.readAll()).trimmed();
-}
-
-std::optional<MeshCounts> readMeshCounts(const QString& path, QString& error)
-{
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-  {
-    error = QString("Cannot inspect mesh %1: %2").arg(path, file.errorString());
-    return std::nullopt;
-  }
-
-  QTextStream stream(&file);
-  MeshCounts counts;
-  bool asciiMsh41 = false;
-  bool sawEntities = false;
-  bool sawNodes = false;
-  bool sawElements = false;
-  while (!stream.atEnd())
-  {
-    const QString marker = stream.readLine().trimmed();
-    if (marker == "$MeshFormat")
-    {
-      asciiMsh41 = stream.readLine().simplified() == "4.1 0 8";
-    }
-    else if (marker == "$Entities")
-    {
-      const QStringList header =
-        stream.readLine().simplified().split(' ', Qt::SkipEmptyParts);
-      bool pointsOk = false;
-      bool curvesOk = false;
-      bool surfacesOk = false;
-      bool volumesOk = false;
-      const qint64 pointCount = header.value(0).toLongLong(&pointsOk);
-      const qint64 curveCount = header.value(1).toLongLong(&curvesOk);
-      const qint64 surfaceCount = header.value(2).toLongLong(&surfacesOk);
-      const qint64 volumeCount = header.value(3).toLongLong(&volumesOk);
-      if (header.size() != 4 || !pointsOk || !curvesOk || !surfacesOk
-        || !volumesOk || pointCount < 0 || curveCount < 0
-        || surfaceCount < 0 || volumeCount <= 0
-        || pointCount > 2'000'000 || curveCount > 2'000'000
-        || surfaceCount > 2'000'000 || volumeCount > 100'000)
-      {
-        error = "Invalid MSH 4.1 entity header";
-        return std::nullopt;
-      }
-      for (qint64 index = 0;
-        index < pointCount + curveCount + surfaceCount; ++index)
-      {
-        if (stream.readLine().isNull())
-        {
-          error = "Truncated MSH 4.1 entity block";
-          return std::nullopt;
-        }
-      }
-      for (qint64 index = 0; index < volumeCount; ++index)
-      {
-        const QStringList values =
-          stream.readLine().simplified().split(' ', Qt::SkipEmptyParts);
-        bool tagOk = false;
-        const int tag = values.value(0).toInt(&tagOk);
-        std::array<double, 6> bounds{};
-        bool boundsOk = values.size() >= 9;
-        for (qsizetype component = 0;
-          boundsOk && component < static_cast<qsizetype>(bounds.size());
-          ++component)
-        {
-          bool componentOk = false;
-          bounds[static_cast<std::size_t>(component)] =
-            values.value(component + 1).toDouble(&componentOk);
-          boundsOk = componentOk
-            && std::isfinite(bounds[static_cast<std::size_t>(component)]);
-        }
-        bool physicalCountOk = false;
-        const int physicalCount =
-          values.value(7).toInt(&physicalCountOk);
-        const qsizetype boundaryCountIndex =
-          8 + static_cast<qsizetype>(physicalCount);
-        bool boundaryCountOk = false;
-        const int boundaryCount =
-          physicalCountOk && physicalCount >= 0
-            ? values.value(boundaryCountIndex).toInt(&boundaryCountOk)
-            : -1;
-        if (!tagOk || tag <= 0 || !boundsOk
-          || bounds[0] > bounds[3] || bounds[1] > bounds[4]
-          || bounds[2] > bounds[5]
-          || !physicalCountOk || physicalCount < 0
-          || !boundaryCountOk || boundaryCount <= 0
-          || values.size() != boundaryCountIndex + 1 + boundaryCount
-          || counts.volumeEntityBounds.contains(tag))
-        {
-          error = "Invalid MSH 4.1 volume entity";
-          return std::nullopt;
-        }
-        QSet<int> surfaceTags;
-        for (int boundary = 0; boundary < boundaryCount; ++boundary)
-        {
-          bool surfaceTagOk = false;
-          const int orientedTag =
-            values.at(boundaryCountIndex + 1 + boundary)
-              .toInt(&surfaceTagOk);
-          if (!surfaceTagOk || orientedTag == 0
-            || orientedTag == std::numeric_limits<int>::min())
-          {
-            error = "Invalid MSH 4.1 volume boundary Surface";
-            return std::nullopt;
-          }
-          surfaceTags.insert(std::abs(orientedTag));
-        }
-        if (surfaceTags.size() != boundaryCount)
-        {
-          error = "Duplicate MSH 4.1 volume boundary Surface";
-          return std::nullopt;
-        }
-        counts.volumeEntityBounds.insert(tag, bounds);
-        counts.volumeEntitySurfaceTags.insert(tag, surfaceTags);
-      }
-      sawEntities = true;
-    }
-    else if (marker == "$Nodes")
-    {
-      const QStringList header = stream.readLine().simplified().split(' ');
-      if (header.size() != 4)
-      {
-        error = "Invalid MSH 4.1 node header";
-        return std::nullopt;
-      }
-      bool ok = false;
-      counts.nodes = header.at(1).toLongLong(&ok);
-      if (!ok || counts.nodes <= 0)
-      {
-        error = "MSH node count is invalid or empty";
-        return std::nullopt;
-      }
-      sawNodes = true;
-    }
-    else if (marker == "$Elements")
-    {
-      const QStringList header = stream.readLine().simplified().split(' ');
-      if (header.size() != 4)
-      {
-        error = "Invalid MSH 4.1 element header";
-        return std::nullopt;
-      }
-      bool blocksOk = false;
-      bool elementsOk = false;
-      const qint64 blockCount = header.at(0).toLongLong(&blocksOk);
-      counts.elements = header.at(1).toLongLong(&elementsOk);
-      if (!blocksOk || !elementsOk || blockCount <= 0 || counts.elements <= 0)
-      {
-        error = "MSH element counts are invalid or empty";
-        return std::nullopt;
-      }
-      for (qint64 block = 0; block < blockCount; ++block)
-      {
-        const QStringList blockHeader = stream.readLine().simplified().split(' ');
-        if (blockHeader.size() != 4)
-        {
-          error = "Invalid MSH 4.1 element block header";
-          return std::nullopt;
-        }
-        bool typeOk = false;
-        bool countOk = false;
-        bool dimensionOk = false;
-        bool entityTagOk = false;
-        const int entityDimension = blockHeader.at(0).toInt(&dimensionOk);
-        const int entityTag = blockHeader.at(1).toInt(&entityTagOk);
-        const int elementType = blockHeader.at(2).toInt(&typeOk);
-        const qint64 elementCount = blockHeader.at(3).toLongLong(&countOk);
-        if (!dimensionOk || !entityTagOk || !typeOk || !countOk
-          || entityDimension < 0 || entityDimension > 3
-          || entityTag <= 0 || elementCount < 0)
-        {
-          error = "Invalid MSH 4.1 element block";
-          return std::nullopt;
-        }
-        if (elementType == 2)
-        {
-          counts.triangles += elementCount;
-          if (entityDimension == 2 && elementCount > 0)
-          {
-            counts.triangleSurfaceEntityTags.insert(entityTag);
-          }
-        }
-        else if (elementType == 4)
-        {
-          counts.tetrahedra += elementCount;
-          if (entityDimension == 3 && elementCount > 0)
-          {
-            counts.tetrahedronVolumeEntityTags.insert(entityTag);
-          }
-        }
-        for (qint64 element = 0; element < elementCount; ++element)
-        {
-          if (stream.readLine().isNull())
-          {
-            error = "Truncated MSH 4.1 element block";
-            return std::nullopt;
-          }
-        }
-      }
-      sawElements = true;
-    }
-  }
-
-  if (!asciiMsh41)
-  {
-    error = "Expected ASCII MSH 4.1 intermediate output";
-    return std::nullopt;
-  }
-  if (!sawEntities || !sawNodes || !sawElements
-    || counts.triangles <= 0 || counts.tetrahedra <= 0
-    || counts.tetrahedronVolumeEntityTags.isEmpty())
-  {
-    error = "Mesh does not contain nodes, Triangle3, and Tetrahedron4 elements";
-    return std::nullopt;
-  }
-  return counts;
-}
-
 bool writeJsonAtomically(const QString& path, const QJsonObject& object, QString& error)
 {
   QSaveFile file(path);
@@ -1002,7 +589,6 @@ bool writeByteArrayAtomically(
   return true;
 }
 
-
 bool writeBinaryAtomically(
   const QString& path,
   const std::vector<std::uint8_t>& bytes,
@@ -1029,6 +615,45 @@ bool writeBinaryAtomically(
     return false;
   }
   return true;
+}
+
+void writeDiagnosticLog(const QString& logPath, const std::vector<std::string>& lines)
+{
+  QSaveFile file(logPath);
+  if (!file.open(QIODevice::WriteOnly))
+  {
+    return;
+  }
+  std::size_t written = 0;
+  for (const std::string& line : lines)
+  {
+    const std::size_t needed = line.size() + 1;
+    if (written + needed > MaximumDiagnosticLogBytes)
+    {
+      const QByteArray notice = "\n[CCEDA] Diagnostic log truncated at byte budget.\n";
+      file.write(notice);
+      break;
+    }
+    file.write(line.data(), static_cast<qint64>(line.size()));
+    file.write("\n", 1);
+    written += needed;
+  }
+  file.commit();
+}
+
+void drainGmshLogger(std::vector<std::string>& sink)
+{
+  try
+  {
+    std::vector<std::string> batch;
+    gmsh::logger::get(batch);
+    sink.insert(sink.end(),
+      std::make_move_iterator(batch.begin()),
+      std::make_move_iterator(batch.end()));
+  }
+  catch (...)
+  {
+  }
 }
 
 bool hasOnlyKeys(const QJsonObject& object, const QSet<QString>& allowed)
@@ -1077,41 +702,973 @@ std::optional<CancellationRequest> parseCancellation(
   }
   return CancellationRequest{reason, deadlineUtc};
 }
+
+class WorkerRuntimeGuard
+{
+public:
+  WorkerRuntimeGuard(
+    QString jobId,
+    ControlChannel& controlChannel,
+    JobTelemetry& telemetry,
+    cceda::domain::MeshingResourceLimits limits,
+    std::function<void()> cleanup)
+    : jobId_(std::move(jobId))
+    , controlChannel_(controlChannel)
+    , telemetry_(telemetry)
+    , limits_(limits)
+    , cleanup_(std::move(cleanup))
+  {
+  }
+
+  std::optional<int> checkCancellation(const QString& stage)
+  {
+    const ControlReadResult control = controlChannel_.poll();
+    if (control.status == ControlReadStatus::None)
+    {
+      return std::nullopt;
+    }
+    if (control.status == ControlReadStatus::Closed
+      || control.status == ControlReadStatus::Error)
+    {
+      cleanup_();
+      return fail(jobId_, "MESH_WORKER_LOST", stage, control.error);
+    }
+    QString cancellationError;
+    const auto cancellation =
+      parseCancellation(control.message, jobId_, cancellationError);
+    if (!cancellation)
+    {
+      cleanup_();
+      return fail(jobId_, "MESH_PROTOCOL_INCOMPATIBLE", stage, cancellationError);
+    }
+    sendMessage("cancelAck", jobId_, QJsonObject{
+      {"reason", cancellation->reason},
+      {"deadlineUtc", cancellation->deadlineUtc},
+    });
+    cleanup_();
+    sendMessage("cancelled", jobId_, QJsonObject{
+      {"reason", cancellation->reason},
+      {"stage", stage},
+      {"forced", false},
+    });
+    return 0;
+  }
+
+  std::optional<int> checkResourceLimits(const QString& stage)
+  {
+    const bool elapsedExceeded =
+      limits_.maximumElapsedMilliseconds > 0
+      && telemetry_.elapsedMilliseconds() >= limits_.maximumElapsedMilliseconds;
+    const bool workingSetExceeded =
+      limits_.maximumWorkingSetBytes > 0
+      && telemetry_.workingSetBytes() >= limits_.maximumWorkingSetBytes;
+    if (!elapsedExceeded && !workingSetExceeded)
+    {
+      return std::nullopt;
+    }
+    cleanup_();
+    return fail(jobId_, "MESH_RESOURCE_LIMIT", stage,
+      elapsedExceeded
+        ? QString("Meshing exceeded the configured %1 ms wall-clock limit")
+            .arg(limits_.maximumElapsedMilliseconds)
+        : QString("Meshing exceeded the configured %1 byte working-set limit")
+            .arg(limits_.maximumWorkingSetBytes));
+  }
+
+  // Runs a blocking Gmsh SDK operation on a compute thread while polling
+  // cancellation, enforcing resource limits, and publishing 4 Hz telemetry.
+  // If cancelled or resource-limited mid-call, terminates the isolated single-job
+  // Worker process immediately after flushing control messages and cleaning up.
+  struct MonitoredResult
+  {
+    bool succeeded = false;
+    QString error;
+    std::optional<int> terminalExitCode;
+  };
+
+  MonitoredResult runMonitored(
+    const QString& stage,
+    int percent,
+    std::function<bool(QString&)> work)
+  {
+    if (const auto cancelled = checkCancellation(stage))
+    {
+      return {false, {}, *cancelled};
+    }
+    if (const auto limited = checkResourceLimits(stage))
+    {
+      return {false, {}, *limited};
+    }
+
+    std::atomic<bool> done{false};
+    bool succeeded = false;
+    QString workError;
+    std::thread computeThread([&] {
+      try
+      {
+        succeeded = work(workError);
+      }
+      catch (const std::exception& ex)
+      {
+        workError = QString::fromUtf8(
+          ex.what() != nullptr ? ex.what() : "Gmsh SDK exception");
+        succeeded = false;
+      }
+      catch (...)
+      {
+        workError = QStringLiteral("Unknown Gmsh SDK exception");
+        succeeded = false;
+      }
+      done.store(true, std::memory_order_release);
+    });
+
+    QElapsedTimer telemetryTimer;
+    telemetryTimer.start();
+    while (!done.load(std::memory_order_acquire))
+    {
+      if (const auto cancelled = checkCancellation(stage))
+      {
+        computeThread.detach();
+        std::fflush(stdout);
+        std::_Exit(*cancelled);
+      }
+      if (const auto limited = checkResourceLimits(stage))
+      {
+        computeThread.detach();
+        std::fflush(stdout);
+        std::_Exit(*limited);
+      }
+      if (telemetryTimer.elapsed() >= 250)
+      {
+        sendProgress(jobId_, stage, percent, telemetry_);
+        telemetryTimer.restart();
+        if (const auto limited = checkResourceLimits(stage))
+        {
+          computeThread.detach();
+          std::fflush(stdout);
+          std::_Exit(*limited);
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    computeThread.join();
+
+    if (const auto cancelled = checkCancellation(stage))
+    {
+      return {false, {}, *cancelled};
+    }
+    if (const auto limited = checkResourceLimits(stage))
+    {
+      return {false, {}, *limited};
+    }
+    return {succeeded, std::move(workError), std::nullopt};
+  }
+
+private:
+  QString jobId_;
+  ControlChannel& controlChannel_;
+  JobTelemetry& telemetry_;
+  cceda::domain::MeshingResourceLimits limits_;
+  std::function<void()> cleanup_;
+};
+
+struct GmshNodeCoordinateLookup
+{
+  std::vector<double> coords;
+  std::vector<std::size_t> denseIndex;
+  std::unordered_map<std::size_t, std::size_t> sparseIndex;
+  bool useDense = false;
+
+  bool populate(QString& error)
+  {
+    std::vector<std::size_t> nodeTags;
+    std::vector<double> parametricCoords;
+    gmsh::model::mesh::getNodes(
+      nodeTags, coords, parametricCoords, -1, -1, false, false);
+    if (nodeTags.empty() || coords.size() != nodeTags.size() * 3)
+    {
+      error = "Gmsh produced no mesh nodes or malformed node coordinate arrays";
+      return false;
+    }
+
+    std::size_t maxTag = 0;
+    for (const std::size_t tag : nodeTags)
+    {
+      if (tag == 0)
+      {
+        error = "Gmsh returned a zero node tag";
+        return false;
+      }
+      maxTag = (std::max)(maxTag, tag);
+    }
+
+    constexpr std::size_t InvalidIndex = (std::numeric_limits<std::size_t>::max)();
+    useDense = maxTag <= nodeTags.size() * 4 + 1024;
+    if (useDense)
+    {
+      denseIndex.assign(maxTag + 1, InvalidIndex);
+      for (std::size_t i = 0; i < nodeTags.size(); ++i)
+      {
+        if (denseIndex[nodeTags[i]] != InvalidIndex)
+        {
+          error = "Gmsh returned duplicate node tags";
+          return false;
+        }
+        denseIndex[nodeTags[i]] = i;
+      }
+    }
+    else
+    {
+      sparseIndex.reserve(nodeTags.size());
+      for (std::size_t i = 0; i < nodeTags.size(); ++i)
+      {
+        if (!sparseIndex.emplace(nodeTags[i], i).second)
+        {
+          error = "Gmsh returned duplicate node tags";
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  std::optional<std::array<double, 3>> find(std::size_t gmshNodeTag) const noexcept
+  {
+    constexpr std::size_t InvalidIndex = (std::numeric_limits<std::size_t>::max)();
+    std::size_t idx = InvalidIndex;
+    if (useDense)
+    {
+      if (gmshNodeTag < denseIndex.size())
+      {
+        idx = denseIndex[gmshNodeTag];
+      }
+    }
+    else
+    {
+      const auto found = sparseIndex.find(gmshNodeTag);
+      if (found != sparseIndex.end())
+      {
+        idx = found->second;
+      }
+    }
+    if (idx == InvalidIndex)
+    {
+      return std::nullopt;
+    }
+    const std::size_t base = idx * 3;
+    return std::array<double, 3>{coords[base], coords[base + 1], coords[base + 2]};
+  }
+};
+
+struct MappedRegion
+{
+  const cceda::meshing::GeometryMapRegion* region = nullptr;
+  std::vector<int> volumeTags;
+  std::vector<int> surfaceTags;
+};
+
+bool collectBoundarySurfaces(
+  const std::vector<int>& volumeTags,
+  std::vector<int>& outSurfaceTags,
+  QString& error)
+{
+  gmsh::vectorpair volumeDimTags;
+  volumeDimTags.reserve(volumeTags.size());
+  for (const int tag : volumeTags)
+  {
+    volumeDimTags.emplace_back(3, tag);
+  }
+  gmsh::vectorpair boundary;
+  gmsh::model::getBoundary(
+    volumeDimTags, boundary, /*combined=*/false, /*oriented=*/false, /*recursive=*/false);
+  std::unordered_set<int> uniqueSurfaces;
+  outSurfaceTags.clear();
+  for (const auto& [dim, tag] : boundary)
+  {
+    if (dim != 2)
+    {
+      continue;
+    }
+    const int absTag = std::abs(tag);
+    if (absTag <= 0)
+    {
+      continue;
+    }
+    if (uniqueSurfaces.insert(absTag).second)
+    {
+      outSurfaceTags.push_back(absTag);
+    }
+  }
+  std::sort(outSurfaceTags.begin(), outSurfaceTags.end());
+  if (outSurfaceTags.empty())
+  {
+    error = "Imported Gmsh volume has no boundary Surfaces";
+    return false;
+  }
+  return true;
+}
+
+bool appendEntityElements(
+  int entityDim,
+  int entityTag,
+  int expectedElementType,
+  cceda::domain::MeshRegionId regionId,
+  cceda::domain::MeshGeometryIdIndex elementGeometryIndex,
+  cceda::domain::MeshGeometryIdIndex nodeGeometryIndex,
+  const GmshNodeCoordinateLookup& nodeLookup,
+  std::unordered_map<std::size_t, cceda::domain::MeshNodeId>& gmshToNeutralNodeId,
+  cceda::domain::MeshNodeId& nextNodeId,
+  cceda::domain::MeshElementId& nextElementId,
+  cceda::domain::MeshModel& mesh,
+  std::uint64_t& addedCount,
+  QString& error)
+{
+  std::vector<int> elementTypes;
+  std::vector<std::vector<std::size_t>> elementTags;
+  std::vector<std::vector<std::size_t>> elementNodeTags;
+  gmsh::model::mesh::getElements(
+    elementTypes, elementTags, elementNodeTags, entityDim, entityTag);
+
+  const std::size_t nodesPerElement =
+    expectedElementType == GmshElementTypeTriangle3 ? 3 : 4;
+  const cceda::domain::MeshElementType neutralType =
+    expectedElementType == GmshElementTypeTriangle3
+      ? cceda::domain::MeshElementType::Triangle3
+      : cceda::domain::MeshElementType::Tetrahedron4;
+
+  for (std::size_t t = 0; t < elementTypes.size(); ++t)
+  {
+    if (elementTypes[t] != expectedElementType)
+    {
+      continue;
+    }
+    const auto& tags = elementTags[t];
+    const auto& nodes = elementNodeTags[t];
+    if (nodes.size() != tags.size() * nodesPerElement)
+    {
+      error = "Gmsh element connectivity length mismatch";
+      return false;
+    }
+    if (mesh.elements.size() + tags.size() > MaximumNeutralElements)
+    {
+      error = "Generated mesh exceeds neutral element budget";
+      return false;
+    }
+
+    for (std::size_t e = 0; e < tags.size(); ++e)
+    {
+      cceda::domain::MeshElement element;
+      element.id = nextElementId++;
+      element.type = neutralType;
+      element.geometryIdIndex = elementGeometryIndex;
+      element.regionId = regionId;
+      element.nodeIds = {0, 0, 0, 0};
+
+      for (std::size_t local = 0; local < nodesPerElement; ++local)
+      {
+        const std::size_t gmshTag = nodes[e * nodesPerElement + local];
+        auto mapped = gmshToNeutralNodeId.find(gmshTag);
+        if (mapped == gmshToNeutralNodeId.end())
+        {
+          if (mesh.nodes.size() >= MaximumNeutralNodes)
+          {
+            error = "Generated mesh exceeds neutral node budget";
+            return false;
+          }
+          const auto coords = nodeLookup.find(gmshTag);
+          if (!coords
+            || !std::isfinite((*coords)[0])
+            || !std::isfinite((*coords)[1])
+            || !std::isfinite((*coords)[2]))
+          {
+            error = "Gmsh element references a missing or non-finite node";
+            return false;
+          }
+          const cceda::domain::MeshNodeId assignedId = nextNodeId++;
+          mesh.nodes.push_back({
+            assignedId,
+            (*coords)[0],
+            (*coords)[1],
+            (*coords)[2],
+            nodeGeometryIndex,
+          });
+          mapped = gmshToNeutralNodeId.emplace(gmshTag, assignedId).first;
+        }
+        element.nodeIds[local] = mapped->second;
+      }
+
+      mesh.elements.push_back(element);
+      ++addedCount;
+    }
+  }
+  return true;
+}
+
+void applyMeshGenerationOptions(
+  const cceda::domain::MeshGenerationSettings& settings)
+{
+  gmsh::option::setNumber(
+    "Mesh.Algorithm3D",
+    settings.algorithm == cceda::domain::MeshGenerationAlgorithm::Hxt
+      ? static_cast<double>(GmshAlgo3DHxt)
+      : static_cast<double>(GmshAlgo3DDelaunay));
+  gmsh::option::setNumber(
+    "Mesh.MeshSizeMin",
+    settings.minimumSizeMm > 0.0 ? settings.minimumSizeMm : 0.0);
+  gmsh::option::setNumber(
+    "Mesh.MeshSizeMax",
+    settings.maximumSizeMm > 0.0 ? settings.maximumSizeMm : 1.0e22);
+  gmsh::option::setNumber(
+    "Mesh.MeshSizeFromCurvature",
+    static_cast<double>(settings.curvatureElementsPerCircle));
+  gmsh::option::setNumber("Mesh.Optimize", 1.0);
+  if (settings.optimizeTetrahedra)
+  {
+    gmsh::option::setNumber("Mesh.OptimizeThreshold", 0.3);
+  }
+  gmsh::option::setNumber(
+    "General.NumThreads",
+    static_cast<double>(settings.maximumThreads));
+}
+
+int runOptimizationJob(
+  const QString& jobId,
+  const QString& workspace,
+  const QJsonObject& requestObject,
+  const QString& backendVersion,
+  ControlChannel& controlChannel,
+  JobTelemetry& telemetry)
+{
+  QString error;
+  if (!hasOnlyKeys(requestObject,
+      {"protocol", "jobKind", "jobId", "sourceGeometryRevision",
+        "targetMeshRevision", "input", "output", "optimization",
+        "resourceLimits"})
+    || requestObject.value("jobId").toString() != jobId
+    || requestObject.value("protocol").toObject().value("major").toInt(-1)
+      != ProtocolMajor)
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
+      "Optimization request contains unknown fields or mismatched identity");
+  }
+
+  const qint64 geometryRevision =
+    requestObject.value("sourceGeometryRevision").toInteger(-1);
+  const qint64 targetMeshRevision =
+    requestObject.value("targetMeshRevision").toInteger(-1);
+  const QJsonObject input = requestObject.value("input").toObject();
+  const QJsonObject output = requestObject.value("output").toObject();
+  const QJsonObject optimizationJson =
+    requestObject.value("optimization").toObject();
+  const QJsonObject resourceLimits =
+    requestObject.value("resourceLimits").toObject();
+  const QString optModeId = optimizationJson.value("mode").toString();
+  const std::optional<cceda::domain::MeshOptimizationMode> optMode =
+    optModeId == "standard"
+      ? std::optional(cceda::domain::MeshOptimizationMode::Standard)
+      : optModeId == "multi-pass"
+        ? std::optional(cceda::domain::MeshOptimizationMode::MultiPass)
+        : std::nullopt;
+  const auto optThreads = boundedUnsignedInteger(
+    optimizationJson.value("maximumThreads"),
+    cceda::domain::MaximumMeshingThreads);
+  const auto maximumElapsedMilliseconds = boundedUnsignedInteger64(
+    resourceLimits.value("maximumElapsedMilliseconds"),
+    cceda::domain::MaximumMeshingElapsedMilliseconds);
+  const auto maximumWorkingSetBytes = boundedUnsignedInteger64(
+    resourceLimits.value("maximumWorkingSetBytes"),
+    cceda::domain::MaximumMeshingWorkingSetBytes);
+
+  if (geometryRevision <= 0 || targetMeshRevision <= 0
+    || !hasOnlyKeys(input, {"meshBinaryPath", "sha256"})
+    || !hasOnlyKeys(output,
+      {"meshPath", "meshBinaryPath", "qualityPath", "resultPath"})
+    || !hasOnlyKeys(optimizationJson, {"mode", "maximumThreads"})
+    || !optMode || !optThreads
+    || !hasOnlyKeys(resourceLimits,
+      {"maximumElapsedMilliseconds", "maximumWorkingSetBytes"})
+    || !maximumElapsedMilliseconds || !maximumWorkingSetBytes)
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
+      "Optimization request fields are missing or unsupported");
+  }
+
+  const cceda::domain::MeshOptimizationRequest effectiveOptimization{
+    static_cast<cceda::domain::MeshRevision>(targetMeshRevision),
+    static_cast<cceda::domain::GeometryRevision>(geometryRevision),
+    *optMode,
+    *optThreads,
+  };
+  const cceda::domain::MeshingResourceLimits effectiveResourceLimits{
+    *maximumElapsedMilliseconds,
+    *maximumWorkingSetBytes,
+  };
+  if (!cceda::domain::isValidMeshOptimizationRequest(effectiveOptimization)
+    || !cceda::domain::isValidMeshingResourceLimits(effectiveResourceLimits))
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
+      "Optimization settings or resource limits are outside protocol-0.1 limits");
+  }
+
+  if (input.value("meshBinaryPath").toString() != "mesh/input.meshbin"
+    || output.value("meshBinaryPath").toString() != "output/result.meshbin"
+    || output.value("qualityPath").toString() != "output/quality.json"
+    || output.value("resultPath").toString() != "output/result.json")
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
+      "Optimization request paths do not match the protocol workspace layout");
+  }
+
+  const auto inputMeshBinaryPath =
+    workspacePath(workspace, input.value("meshBinaryPath").toString(), error);
+  const auto meshBinaryPath =
+    workspacePath(workspace, output.value("meshBinaryPath").toString(), error);
+  const auto qualityPath =
+    workspacePath(workspace, output.value("qualityPath").toString(), error);
+  const auto resultPath =
+    workspacePath(workspace, output.value("resultPath").toString(), error);
+  const auto logPath = workspacePath(workspace, "logs/gmsh.log", error);
+  if (!inputMeshBinaryPath || !meshBinaryPath || !qualityPath
+    || !resultPath || !logPath || !QFileInfo(*inputMeshBinaryPath).isFile())
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
+      inputMeshBinaryPath ? "Input neutral mesh does not exist" : error);
+  }
+
+  const QString actualInputHash = sha256(*inputMeshBinaryPath, error);
+  if (actualInputHash.isEmpty()
+    || actualInputHash.compare(
+      input.value("sha256").toString(), Qt::CaseInsensitive) != 0)
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
+      error.isEmpty() ? "Input neutral mesh SHA-256 mismatch" : error);
+  }
+
+  if (!QDir().mkpath(QFileInfo(*meshBinaryPath).absolutePath())
+    || !QDir().mkpath(QFileInfo(*logPath).absolutePath()))
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
+      "Cannot create controlled optimization output directories");
+  }
+
+  const auto removeOptArtifacts = [&] {
+    QFile::remove(*meshBinaryPath);
+    QFile::remove(*qualityPath);
+    QFile::remove(*resultPath);
+  };
+  WorkerRuntimeGuard guard(
+    jobId, controlChannel, telemetry, effectiveResourceLimits, removeOptArtifacts);
+
+  sendProgress(jobId, "loading-mesh", 15, telemetry);
+  if (const auto limited = guard.checkResourceLimits("loading-mesh"))
+  {
+    return *limited;
+  }
+
+  QFile inputMeshFile(*inputMeshBinaryPath);
+  constexpr qint64 MaxNeutralBytes = 512LL * 1024LL * 1024LL;
+  if (inputMeshFile.size() <= 0 || inputMeshFile.size() > MaxNeutralBytes
+    || !inputMeshFile.open(QIODevice::ReadOnly))
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
+      "Cannot read input neutral mesh binary");
+  }
+  const QByteArray inputRawBytes = inputMeshFile.readAll();
+  const std::vector<std::uint8_t> inputBinaryBytes(
+    reinterpret_cast<const std::uint8_t*>(inputRawBytes.constData()),
+    reinterpret_cast<const std::uint8_t*>(inputRawBytes.constData())
+      + inputRawBytes.size());
+  const cceda::meshing::MeshBinaryReadResult decodedInput =
+    cceda::meshing::readMeshBinary(
+      inputBinaryBytes,
+      cceda::domain::MeshValidationMode::CommittedMesh);
+  if (!decodedInput.succeeded()
+    || decodedInput.mesh->meshRevision
+      != effectiveOptimization.targetMeshRevision
+    || decodedInput.mesh->sourceGeometryRevision
+      != effectiveOptimization.sourceGeometryRevision)
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
+      decodedInput.succeeded()
+        ? "Input mesh revision does not match optimization request"
+        : QString("Input neutral mesh is invalid: %1")
+            .arg(QString::fromStdString(decodedInput.detail)));
+  }
+
+  cceda::domain::MeshModel optimizedMesh = *decodedInput.mesh;
+  std::vector<std::string> diagnosticLog;
+
+  sendProgress(jobId, "optimizing", 35, telemetry);
+  const int passCount =
+    effectiveOptimization.mode == cceda::domain::MeshOptimizationMode::MultiPass
+      ? 5 : 1;
+  const auto optRun = guard.runMonitored(
+    "optimizing", 35, [&](QString& workError) -> bool {
+      gmsh::logger::start();
+      gmsh::clear();
+      gmsh::model::add("optimize-job");
+      gmsh::option::setNumber(
+        "General.NumThreads",
+        static_cast<double>(effectiveOptimization.maximumThreads));
+
+      using GroupKey = std::pair<cceda::domain::MeshRegionId, cceda::domain::MeshGeometryIdIndex>;
+      std::map<GroupKey, std::vector<const cceda::domain::MeshElement*>> surfaceGroups;
+      std::map<GroupKey, std::vector<const cceda::domain::MeshElement*>> volumeGroups;
+      for (const auto& element : optimizedMesh.elements)
+      {
+        const GroupKey key{element.regionId, element.geometryIdIndex};
+        if (element.type == cceda::domain::MeshElementType::Triangle3)
+        {
+          surfaceGroups[key].push_back(&element);
+        }
+        else
+        {
+          volumeGroups[key].push_back(&element);
+        }
+      }
+
+      std::map<cceda::domain::MeshRegionId, std::vector<int>> regionSurfaceTags;
+      std::map<GroupKey, int> surfaceTagByKey;
+      std::map<GroupKey, int> volumeTagByKey;
+      int nextSurfaceTag = 1;
+      for (const auto& [key, elements] : surfaceGroups)
+      {
+        const int tag = nextSurfaceTag++;
+        gmsh::model::addDiscreteEntity(2, tag);
+        surfaceTagByKey.emplace(key, tag);
+        regionSurfaceTags[key.first].push_back(tag);
+      }
+      int nextVolumeTag = 1;
+      for (const auto& [key, elements] : volumeGroups)
+      {
+        const int tag = nextVolumeTag++;
+        const auto boundIt = regionSurfaceTags.find(key.first);
+        gmsh::model::addDiscreteEntity(
+          3, tag, boundIt != regionSurfaceTags.end() ? boundIt->second : std::vector<int>{});
+        volumeTagByKey.emplace(key, tag);
+      }
+
+      // Classify surface/interface nodes on dim=2 entities so Relocate3D keeps
+      // boundaries fixed and only smooths interior dim=3 volume nodes.
+      std::unordered_map<cceda::domain::MeshNodeId, std::pair<int, int>> nodeEntity;
+      nodeEntity.reserve(optimizedMesh.nodes.size());
+      for (const auto& [key, elements] : surfaceGroups)
+      {
+        const int sTag = surfaceTagByKey.at(key);
+        for (const auto* element : elements)
+        {
+          for (std::size_t i = 0; i < 3; ++i)
+          {
+            nodeEntity.try_emplace(element->nodeIds[i], std::make_pair(2, sTag));
+          }
+        }
+      }
+      for (const auto& [key, elements] : volumeGroups)
+      {
+        const int vTag = volumeTagByKey.at(key);
+        for (const auto* element : elements)
+        {
+          for (std::size_t i = 0; i < 4; ++i)
+          {
+            nodeEntity.try_emplace(element->nodeIds[i], std::make_pair(3, vTag));
+          }
+        }
+      }
+
+      const std::pair<int, int> fallbackEntity{3, 1};
+      std::map<std::pair<int, int>, std::pair<std::vector<std::size_t>, std::vector<double>>>
+        nodesByEntity;
+      for (const auto& node : optimizedMesh.nodes)
+      {
+        const auto found = nodeEntity.find(node.id);
+        auto& bucket = nodesByEntity[found != nodeEntity.end() ? found->second : fallbackEntity];
+        bucket.first.push_back(static_cast<std::size_t>(node.id));
+        bucket.second.push_back(node.x);
+        bucket.second.push_back(node.y);
+        bucket.second.push_back(node.z);
+      }
+      for (const auto& [dimTag, data] : nodesByEntity)
+      {
+        gmsh::model::mesh::addNodes(dimTag.first, dimTag.second, data.first, data.second);
+      }
+
+      for (const auto& [key, elements] : surfaceGroups)
+      {
+        std::vector<std::size_t> eTags;
+        std::vector<std::size_t> nTags;
+        eTags.reserve(elements.size());
+        nTags.reserve(elements.size() * 3);
+        for (const auto* element : elements)
+        {
+          eTags.push_back(static_cast<std::size_t>(element->id));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[0]));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[1]));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[2]));
+        }
+        gmsh::model::mesh::addElementsByType(
+          surfaceTagByKey.at(key), GmshElementTypeTriangle3, eTags, nTags);
+      }
+      for (const auto& [key, elements] : volumeGroups)
+      {
+        std::vector<std::size_t> eTags;
+        std::vector<std::size_t> nTags;
+        eTags.reserve(elements.size());
+        nTags.reserve(elements.size() * 4);
+        for (const auto* element : elements)
+        {
+          eTags.push_back(static_cast<std::size_t>(element->id));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[0]));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[1]));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[2]));
+          nTags.push_back(static_cast<std::size_t>(element->nodeIds[3]));
+        }
+        gmsh::model::mesh::addElementsByType(
+          volumeTagByKey.at(key), GmshElementTypeTetrahedron4, eTags, nTags);
+      }
+
+      gmsh::model::mesh::optimize("Relocate3D", /*force=*/true, passCount);
+
+      GmshNodeCoordinateLookup updatedNodes;
+      if (!updatedNodes.populate(workError))
+      {
+        drainGmshLogger(diagnosticLog);
+        gmsh::logger::stop();
+        return false;
+      }
+      for (auto& node : optimizedMesh.nodes)
+      {
+        const auto coords = updatedNodes.find(static_cast<std::size_t>(node.id));
+        if (!coords
+          || !std::isfinite((*coords)[0])
+          || !std::isfinite((*coords)[1])
+          || !std::isfinite((*coords)[2]))
+        {
+          workError = "Optimized Gmsh mesh lost or corrupted a node coordinate";
+          drainGmshLogger(diagnosticLog);
+          gmsh::logger::stop();
+          return false;
+        }
+        node.x = (*coords)[0];
+        node.y = (*coords)[1];
+        node.z = (*coords)[2];
+      }
+      drainGmshLogger(diagnosticLog);
+      gmsh::logger::stop();
+      return true;
+    });
+  writeDiagnosticLog(*logPath, diagnosticLog);
+  if (optRun.terminalExitCode)
+  {
+    return *optRun.terminalExitCode;
+  }
+  if (!optRun.succeeded)
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OPTIMIZATION_FAILED", "optimizing",
+      optRun.error.isEmpty()
+        ? QStringLiteral("Gmsh SDK optimization failed; see logs/gmsh.log")
+        : QString("%1; see logs/gmsh.log").arg(optRun.error));
+  }
+
+  optimizedMesh.meshRevision = 0;
+  optimizedMesh.sourceGeometryRevision =
+    effectiveOptimization.sourceGeometryRevision;
+  optimizedMesh.creationTimeUtc = utcTimestamp().toStdString();
+  optimizedMesh.backendId = "gmsh";
+  optimizedMesh.backendVersion = backendVersion.toStdString();
+
+  qint64 optNodes = static_cast<qint64>(optimizedMesh.nodes.size());
+  qint64 optTriangles = 0;
+  qint64 optTetrahedra = 0;
+  for (const auto& element : optimizedMesh.elements)
+  {
+    if (element.type == cceda::domain::MeshElementType::Triangle3)
+    {
+      ++optTriangles;
+    }
+    else if (element.type == cceda::domain::MeshElementType::Tetrahedron4)
+    {
+      ++optTetrahedra;
+    }
+  }
+  const qint64 optElements = optTriangles + optTetrahedra;
+
+  sendProgress(jobId, "evaluating-quality", 80, telemetry);
+  if (const auto limited = guard.checkResourceLimits("evaluating-quality"))
+  {
+    return *limited;
+  }
+  const cceda::mesh_quality::MeshQualityEvaluationResult evaluated =
+    cceda::mesh_quality::evaluateMeshQuality(
+      optimizedMesh,
+      cceda::domain::MeshValidationMode::WorkerArtifact);
+  if (!evaluated.succeeded())
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_QUALITY_INVALID", "evaluating-quality",
+      "Optimized neutral mesh quality evaluation rejected the mesh structure");
+  }
+  const cceda::meshing::MeshQualityJsonWriteResult qualityJson =
+    cceda::meshing::writeMeshQualityJson(*evaluated.report, jobId);
+  if (!qualityJson.succeeded()
+    || !writeByteArrayAtomically(*qualityPath, qualityJson.bytes, error))
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality",
+      qualityJson.succeeded() ? error : qualityJson.detail);
+  }
+  const QString qualityHash = sha256(*qualityPath, error);
+  if (qualityHash.isEmpty())
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality", error);
+  }
+  if (const auto cancelled = guard.checkCancellation("evaluating-quality"))
+  {
+    return *cancelled;
+  }
+
+  sendProgress(jobId, "writing-result", 85, telemetry);
+  if (const auto limited = guard.checkResourceLimits("writing-result"))
+  {
+    return *limited;
+  }
+  const cceda::meshing::MeshBinaryWriteResult encoded =
+    cceda::meshing::writeMeshBinary(
+      optimizedMesh,
+      cceda::domain::MeshValidationMode::WorkerArtifact);
+  if (!encoded.succeeded()
+    || !writeBinaryAtomically(*meshBinaryPath, encoded.bytes, error))
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
+      encoded.succeeded()
+        ? error
+        : QString("Cannot encode optimized neutral mesh: %1")
+            .arg(QString::fromStdString(encoded.detail)));
+  }
+  const QString meshBinaryHash = sha256(*meshBinaryPath, error);
+  if (meshBinaryHash.isEmpty())
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
+  }
+  if (const auto cancelled = guard.checkCancellation("writing-result"))
+  {
+    return *cancelled;
+  }
+
+  const QJsonObject effectiveOptimizationJson{
+    {"mode", optModeId},
+    {"maximumThreads",
+      static_cast<qint64>(effectiveOptimization.maximumThreads)},
+  };
+  const QJsonObject effectiveResourceLimitsJson{
+    {"maximumElapsedMilliseconds",
+      static_cast<qint64>(effectiveResourceLimits.maximumElapsedMilliseconds)},
+    {"maximumWorkingSetBytes",
+      static_cast<qint64>(effectiveResourceLimits.maximumWorkingSetBytes)},
+  };
+  sendProgress(jobId, "completed", 100, telemetry);
+  if (const auto limited = guard.checkResourceLimits("completed"))
+  {
+    return *limited;
+  }
+  const QJsonObject statistics = telemetry.statistics();
+  const QJsonObject result{
+    {"experimental", true},
+    {"jobKind", "optimize"},
+    {"format", "gmsh-sdk-neutral-meshbin"},
+    {"jobId", jobId},
+    {"sourceGeometryRevision", geometryRevision},
+    {"targetMeshRevision", targetMeshRevision},
+    {"backendId", "gmsh"},
+    {"backendVersion", backendVersion},
+    {"meshBinaryPath", output.value("meshBinaryPath").toString()},
+    {"meshBinarySha256", meshBinaryHash},
+    {"qualityPath", output.value("qualityPath").toString()},
+    {"qualitySha256", qualityHash},
+    {"effectiveOptimization", effectiveOptimizationJson},
+    {"effectiveResourceLimits", effectiveResourceLimitsJson},
+    {"statistics", statistics},
+    {"counts", QJsonObject{
+      {"nodes", optNodes},
+      {"elements", optElements},
+      {"triangles", optTriangles},
+      {"tetrahedra", optTetrahedra},
+    }},
+  };
+  if (!writeJsonAtomically(*resultPath, result, error))
+  {
+    removeOptArtifacts();
+    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
+  }
+  if (const auto cancelled = guard.checkCancellation("writing-result"))
+  {
+    return *cancelled;
+  }
+  sendMessage("result", jobId, QJsonObject{
+    {"status", "experimental-success"},
+    {"sourceGeometryRevision", geometryRevision},
+    {"targetMeshRevision", targetMeshRevision},
+    {"resultPath", output.value("resultPath").toString()},
+    {"nodeCount", optNodes},
+    {"triangleCount", optTriangles},
+    {"tetrahedronCount", optTetrahedra},
+    {"meshBinarySha256", meshBinaryHash},
+    {"qualitySha256", qualityHash},
+    {"effectiveOptimization", effectiveOptimizationJson},
+    {"effectiveResourceLimits", effectiveResourceLimitsJson},
+    {"statistics", statistics},
+  });
+  return 0;
+}
 } // namespace
 
 int main(int argc, char* argv[])
 {
   QCoreApplication application(argc, argv);
   QCoreApplication::setApplicationName("cceda_gmsh_worker");
-  QCoreApplication::setApplicationVersion("0.1-executable-spike");
+  QCoreApplication::setApplicationVersion("0.2-sdk");
 
   QCommandLineParser parser;
   parser.addHelpOption();
   parser.addVersionOption();
   const QCommandLineOption workspaceOption("workspace", "Absolute job workspace.", "path");
-  const QCommandLineOption gmshOption("gmsh", "Absolute Gmsh executable.", "path");
+  const QCommandLineOption gmshOption(
+    "gmsh", "Optional legacy Gmsh executable path (unused by SDK worker).", "path");
   parser.addOption(workspaceOption);
   parser.addOption(gmshOption);
   parser.process(application);
 
   const QString workspace = QDir::cleanPath(parser.value(workspaceOption));
-  const QString gmshExecutable = QDir::cleanPath(parser.value(gmshOption));
-  if (!QDir::isAbsolutePath(workspace) || !QFileInfo(workspace).isDir()
-    || !QDir::isAbsolutePath(gmshExecutable) || !QFileInfo(gmshExecutable).isFile())
+  if (!QDir::isAbsolutePath(workspace) || !QFileInfo(workspace).isDir())
   {
     return fail({}, "MESH_INPUT_INVALID", "initializing",
-      "--workspace and --gmsh must name existing absolute paths");
+      "--workspace must name an existing absolute directory");
   }
 
-  QString error;
-  const QString backendVersion = gmshVersion(gmshExecutable, workspace, error);
-  if (backendVersion.isEmpty())
+  std::unique_ptr<GmshSdkSession> gmshSession;
+  try
   {
-    return fail({}, "MESH_WORKER_LOST", "initializing", error);
+    gmshSession = std::make_unique<GmshSdkSession>();
   }
+  catch (const std::exception& ex)
+  {
+    return fail({}, "MESH_WORKER_LOST", "initializing",
+      QString("Cannot initialize Gmsh SDK: %1")
+        .arg(QString::fromUtf8(ex.what() ? ex.what() : "unknown error")));
+  }
+  catch (...)
+  {
+    return fail({}, "MESH_WORKER_LOST", "initializing",
+      "Cannot initialize Gmsh SDK");
+  }
+
+  const QString backendVersion = QStringLiteral(GMSH_API_VERSION);
   sendMessage("hello", {}, QJsonObject{
     {"workerVersion", QCoreApplication::applicationVersion()},
-    {"buildId", "gmsh-executable-adapter"},
+    {"buildId", "gmsh-sdk-adapter"},
     {"backendId", "gmsh"},
     {"backendVersion", backendVersion},
     {"capabilities", QJsonObject{
@@ -1146,6 +1703,7 @@ int main(int argc, char* argv[])
 
   JobTelemetry telemetry;
   sendProgress(jobId, "initializing", 5, telemetry);
+  QString error;
   const auto request = readJsonFile(QDir(workspace).filePath("request.json"), error);
   if (!request)
   {
@@ -1155,591 +1713,8 @@ int main(int argc, char* argv[])
   const QString jobKind = requestObject.value("jobKind").toString("generate");
   if (jobKind == "optimize")
   {
-    if (!hasOnlyKeys(requestObject,
-        {"protocol", "jobKind", "jobId", "sourceGeometryRevision",
-          "targetMeshRevision", "input", "output", "optimization",
-          "resourceLimits"})
-      || requestObject.value("jobId").toString() != jobId
-      || requestObject.value("protocol").toObject().value("major").toInt(-1)
-        != ProtocolMajor)
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-        "Optimization request contains unknown fields or mismatched identity");
-    }
-
-    const qint64 geometryRevision =
-      requestObject.value("sourceGeometryRevision").toInteger(-1);
-    const qint64 targetMeshRevision =
-      requestObject.value("targetMeshRevision").toInteger(-1);
-    const QJsonObject input = requestObject.value("input").toObject();
-    const QJsonObject output = requestObject.value("output").toObject();
-    const QJsonObject optimizationJson =
-      requestObject.value("optimization").toObject();
-    const QJsonObject resourceLimits =
-      requestObject.value("resourceLimits").toObject();
-    const QString optModeId = optimizationJson.value("mode").toString();
-    const std::optional<cceda::domain::MeshOptimizationMode> optMode =
-      optModeId == "standard"
-        ? std::optional(cceda::domain::MeshOptimizationMode::Standard)
-        : optModeId == "multi-pass"
-          ? std::optional(cceda::domain::MeshOptimizationMode::MultiPass)
-          : std::nullopt;
-    const auto optThreads = boundedUnsignedInteger(
-      optimizationJson.value("maximumThreads"),
-      cceda::domain::MaximumMeshingThreads);
-    const auto maximumElapsedMilliseconds = boundedUnsignedInteger64(
-      resourceLimits.value("maximumElapsedMilliseconds"),
-      cceda::domain::MaximumMeshingElapsedMilliseconds);
-    const auto maximumWorkingSetBytes = boundedUnsignedInteger64(
-      resourceLimits.value("maximumWorkingSetBytes"),
-      cceda::domain::MaximumMeshingWorkingSetBytes);
-
-    if (geometryRevision <= 0 || targetMeshRevision <= 0
-      || !hasOnlyKeys(input, {"meshBinaryPath", "sha256"})
-      || !hasOnlyKeys(output,
-        {"meshPath", "meshBinaryPath", "qualityPath", "resultPath"})
-      || !hasOnlyKeys(optimizationJson, {"mode", "maximumThreads"})
-      || !optMode || !optThreads
-      || !hasOnlyKeys(resourceLimits,
-        {"maximumElapsedMilliseconds", "maximumWorkingSetBytes"})
-      || !maximumElapsedMilliseconds || !maximumWorkingSetBytes)
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-        "Optimization request fields are missing or unsupported");
-    }
-
-    const cceda::domain::MeshOptimizationRequest effectiveOptimization{
-      static_cast<cceda::domain::MeshRevision>(targetMeshRevision),
-      static_cast<cceda::domain::GeometryRevision>(geometryRevision),
-      *optMode,
-      *optThreads,
-    };
-    const cceda::domain::MeshingResourceLimits effectiveResourceLimits{
-      *maximumElapsedMilliseconds,
-      *maximumWorkingSetBytes,
-    };
-    if (!cceda::domain::isValidMeshOptimizationRequest(effectiveOptimization)
-      || !cceda::domain::isValidMeshingResourceLimits(effectiveResourceLimits))
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-        "Optimization settings or resource limits are outside protocol-0.1 limits");
-    }
-
-    if (input.value("meshBinaryPath").toString() != "mesh/input.meshbin"
-      || output.value("meshPath").toString() != "output/gmsh-intermediate.msh"
-      || output.value("meshBinaryPath").toString() != "output/result.meshbin"
-      || output.value("qualityPath").toString() != "output/quality.json"
-      || output.value("resultPath").toString() != "output/result.json")
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-        "Optimization request paths do not match the protocol workspace layout");
-    }
-
-    const auto inputMeshBinaryPath =
-      workspacePath(workspace, input.value("meshBinaryPath").toString(), error);
-    const auto meshPath =
-      workspacePath(workspace, output.value("meshPath").toString(), error);
-    const auto meshBinaryPath =
-      workspacePath(workspace, output.value("meshBinaryPath").toString(), error);
-    const auto qualityPath =
-      workspacePath(workspace, output.value("qualityPath").toString(), error);
-    const auto resultPath =
-      workspacePath(workspace, output.value("resultPath").toString(), error);
-    const auto logPath = workspacePath(workspace, "logs/gmsh.log", error);
-    if (!inputMeshBinaryPath || !meshPath || !meshBinaryPath
-      || !qualityPath || !resultPath || !logPath
-      || !QFileInfo(*inputMeshBinaryPath).isFile())
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        inputMeshBinaryPath ? "Input neutral mesh does not exist" : error);
-    }
-
-    const QString actualInputHash = sha256(*inputMeshBinaryPath, error);
-    if (actualInputHash.isEmpty()
-      || actualInputHash.compare(
-        input.value("sha256").toString(), Qt::CaseInsensitive) != 0)
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        error.isEmpty() ? "Input neutral mesh SHA-256 mismatch" : error);
-    }
-
-    const QFileInfo meshFileInfo(*meshPath);
-    const QString temporaryMeshPath = meshFileInfo.dir().filePath(
-      meshFileInfo.completeBaseName() + ".tmp." + meshFileInfo.suffix());
-    const QString temporaryInputMshPath = meshFileInfo.dir().filePath(
-      "optimize-input.tmp.msh");
-    const QString temporaryGeoPath = meshFileInfo.dir().filePath(
-      "optimize-script.tmp.geo");
-    if (!QDir().mkpath(QFileInfo(*meshPath).absolutePath())
-      || !QDir().mkpath(QFileInfo(*logPath).absolutePath()))
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-        "Cannot create controlled optimization output directories");
-    }
-
-    const auto removeOptArtifacts = [&] {
-      QFile::remove(temporaryInputMshPath);
-      QFile::remove(temporaryGeoPath);
-      QFile::remove(temporaryMeshPath);
-      QFile::remove(*meshPath);
-      QFile::remove(*meshBinaryPath);
-      QFile::remove(*qualityPath);
-      QFile::remove(*resultPath);
-    };
-
-    auto checkOptCancellation =
-      [&](QProcess* backendProcess, const QString& stage) -> std::optional<int> {
-        const ControlReadResult control = controlChannel.poll();
-        if (control.status == ControlReadStatus::None)
-        {
-          return std::nullopt;
-        }
-        if (control.status == ControlReadStatus::Closed
-          || control.status == ControlReadStatus::Error)
-        {
-          if (backendProcess != nullptr
-            && backendProcess->state() != QProcess::NotRunning)
-          {
-            backendProcess->kill();
-            backendProcess->waitForFinished(5000);
-          }
-          removeOptArtifacts();
-          return fail(jobId, "MESH_WORKER_LOST", stage, control.error);
-        }
-        QString cancellationError;
-        const auto cancellation =
-          parseCancellation(control.message, jobId, cancellationError);
-        if (!cancellation)
-        {
-          if (backendProcess != nullptr
-            && backendProcess->state() != QProcess::NotRunning)
-          {
-            backendProcess->kill();
-            backendProcess->waitForFinished(5000);
-          }
-          removeOptArtifacts();
-          return fail(jobId, "MESH_PROTOCOL_INCOMPATIBLE", stage, cancellationError);
-        }
-        sendMessage("cancelAck", jobId, QJsonObject{
-          {"reason", cancellation->reason},
-          {"deadlineUtc", cancellation->deadlineUtc},
-        });
-        if (backendProcess != nullptr
-          && backendProcess->state() != QProcess::NotRunning)
-        {
-          backendProcess->kill();
-          backendProcess->waitForFinished(5000);
-        }
-        removeOptArtifacts();
-        sendMessage("cancelled", jobId, QJsonObject{
-          {"reason", cancellation->reason},
-          {"stage", stage},
-          {"forced", false},
-        });
-        return 0;
-      };
-
-    const auto checkOptResourceLimits =
-      [&](QProcess* backendProcess, const QString& stage) -> std::optional<int> {
-        const bool elapsedExceeded =
-          effectiveResourceLimits.maximumElapsedMilliseconds > 0
-          && telemetry.elapsedMilliseconds()
-            >= effectiveResourceLimits.maximumElapsedMilliseconds;
-        const bool workingSetExceeded =
-          effectiveResourceLimits.maximumWorkingSetBytes > 0
-          && telemetry.workingSetBytes()
-            >= effectiveResourceLimits.maximumWorkingSetBytes;
-        if (!elapsedExceeded && !workingSetExceeded)
-        {
-          return std::nullopt;
-        }
-        if (backendProcess != nullptr
-          && backendProcess->state() != QProcess::NotRunning)
-        {
-          backendProcess->kill();
-          backendProcess->waitForFinished(5000);
-        }
-        removeOptArtifacts();
-        return fail(jobId, "MESH_RESOURCE_LIMIT", stage,
-          elapsedExceeded
-            ? QString("Optimization exceeded the configured %1 ms wall-clock limit")
-                .arg(effectiveResourceLimits.maximumElapsedMilliseconds)
-            : QString("Optimization exceeded the configured %1 byte working-set limit")
-                .arg(effectiveResourceLimits.maximumWorkingSetBytes));
-      };
-
-    sendProgress(jobId, "loading-mesh", 15, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "loading-mesh"))
-    {
-      return *limited;
-    }
-
-    QFile inputMeshFile(*inputMeshBinaryPath);
-    constexpr qint64 MaxNeutralBytes = 512LL * 1024LL * 1024LL;
-    if (inputMeshFile.size() <= 0 || inputMeshFile.size() > MaxNeutralBytes
-      || !inputMeshFile.open(QIODevice::ReadOnly))
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        "Cannot read input neutral mesh binary");
-    }
-    const QByteArray inputRawBytes = inputMeshFile.readAll();
-    const std::vector<std::uint8_t> inputBinaryBytes(
-      reinterpret_cast<const std::uint8_t*>(inputRawBytes.constData()),
-      reinterpret_cast<const std::uint8_t*>(inputRawBytes.constData())
-        + inputRawBytes.size());
-    const cceda::meshing::MeshBinaryReadResult decodedInput =
-      cceda::meshing::readMeshBinary(
-        inputBinaryBytes,
-        cceda::domain::MeshValidationMode::CommittedMesh);
-    if (!decodedInput.succeeded()
-      || decodedInput.mesh->meshRevision
-        != effectiveOptimization.targetMeshRevision
-      || decodedInput.mesh->sourceGeometryRevision
-        != effectiveOptimization.sourceGeometryRevision)
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        decodedInput.succeeded()
-          ? "Input mesh revision does not match optimization request"
-          : QString("Input neutral mesh is invalid: %1")
-              .arg(QString::fromStdString(decodedInput.detail)));
-    }
-
-    const QString cleanInputMsh =
-      QDir::fromNativeSeparators(temporaryInputMshPath);
-    const QString cleanOutputMsh =
-      QDir::fromNativeSeparators(temporaryMeshPath);
-    if (cleanInputMsh.contains('"') || cleanInputMsh.contains('\n')
-      || cleanOutputMsh.contains('"') || cleanOutputMsh.contains('\n'))
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        "Workspace path contains unsupported characters for Gmsh script");
-    }
-
-    std::ofstream mshOut(
-      QFile::encodeName(temporaryInputMshPath).constData(),
-      std::ios::binary | std::ios::trunc);
-    if (!mshOut.is_open())
-    {
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        "Cannot write intermediate MSH input for optimization");
-    }
-    const cceda::meshing::GmshMsh41WriteResult mshWrite =
-      cceda::meshing::writeGmshMsh41ForOptimization(*decodedInput.mesh, mshOut);
-    mshOut.close();
-    if (!mshWrite.succeeded())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh",
-        QString::fromStdString(mshWrite.detail));
-    }
-
-    const int passCount =
-      effectiveOptimization.mode == cceda::domain::MeshOptimizationMode::MultiPass
-        ? 5 : 1;
-    QByteArray geoScript;
-    geoScript.append("Merge \"");
-    geoScript.append(cleanInputMsh.toUtf8());
-    geoScript.append("\";\n");
-    for (int pass = 0; pass < passCount; ++pass)
-    {
-      geoScript.append("OptimizeMesh \"Relocate3D\";\n");
-    }
-    geoScript.append("Save \"");
-    geoScript.append(cleanOutputMsh.toUtf8());
-    geoScript.append("\";\n");
-    if (!writeByteArrayAtomically(temporaryGeoPath, geoScript, error))
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_INPUT_INVALID", "loading-mesh", error);
-    }
-
-    sendProgress(jobId, "optimizing", 35, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "optimizing"))
-    {
-      return *limited;
-    }
-    if (const auto cancelled = checkOptCancellation(nullptr, "optimizing"))
-    {
-      return *cancelled;
-    }
-
-    QFile::remove(temporaryMeshPath);
-    QStringList gmshArguments{
-      temporaryGeoPath,
-      "-",
-      "-optimize",
-      "-format", "msh4",
-      "-nopopup",
-      "-v", "4",
-    };
-    if (effectiveOptimization.maximumThreads > 0)
-    {
-      gmshArguments << "-nt"
-        << QString::number(effectiveOptimization.maximumThreads);
-    }
-
-    QProcess gmsh;
-    gmsh.setWorkingDirectory(workspace);
-    gmsh.setProcessChannelMode(QProcess::MergedChannels);
-    gmsh.setStandardInputFile(QProcess::nullDevice());
-    gmsh.setStandardOutputFile(*logPath, QIODevice::Truncate);
-    gmsh.start(gmshExecutable, gmshArguments, QIODevice::ReadOnly);
-    if (!gmsh.waitForStarted(5000))
-    {
-      gmsh.kill();
-      gmsh.waitForFinished(5000);
-      removeOptArtifacts();
-      return fail(jobId, "MESH_WORKER_LOST", "optimizing",
-        QString("Gmsh did not start: %1").arg(gmsh.errorString()));
-    }
-    sendProgress(jobId, "optimizing", 35, telemetry, &gmsh);
-    if (const auto limited = checkOptResourceLimits(&gmsh, "optimizing"))
-    {
-      return *limited;
-    }
-    QElapsedTimer telemetryUpdate;
-    telemetryUpdate.start();
-    while (gmsh.state() != QProcess::NotRunning)
-    {
-      if (const auto cancelled = checkOptCancellation(&gmsh, "optimizing"))
-      {
-        return *cancelled;
-      }
-      if (const auto limited = checkOptResourceLimits(&gmsh, "optimizing"))
-      {
-        return *limited;
-      }
-      if (gmsh.waitForFinished(25))
-      {
-        break;
-      }
-      if (telemetryUpdate.elapsed() >= 250)
-      {
-        sendProgress(jobId, "optimizing", 35, telemetry, &gmsh);
-        telemetryUpdate.restart();
-        if (const auto limited = checkOptResourceLimits(&gmsh, "optimizing"))
-        {
-          return *limited;
-        }
-      }
-    }
-    QFile::remove(temporaryInputMshPath);
-    QFile::remove(temporaryGeoPath);
-    if (const auto cancelled = checkOptCancellation(&gmsh, "optimizing"))
-    {
-      return *cancelled;
-    }
-    if (gmsh.exitStatus() != QProcess::NormalExit || gmsh.exitCode() != 0
-      || !QFileInfo(temporaryMeshPath).isFile())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OPTIMIZATION_FAILED", "optimizing",
-        QString("Gmsh exit code %1; see logs/gmsh.log").arg(gmsh.exitCode()));
-    }
-
-    sendProgress(jobId, "converting-mesh", 70, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "converting-mesh"))
-    {
-      return *limited;
-    }
-    const QString meshHash = sha256(temporaryMeshPath, error);
-    if (meshHash.isEmpty())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
-    }
-
-    std::ifstream meshInput(
-      QFile::encodeName(temporaryMeshPath).constData(), std::ios::binary);
-    if (!meshInput.is_open())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-        "Cannot open optimized Gmsh output for neutral conversion");
-    }
-    const cceda::meshing::GmshMsh41ReadResult converted =
-      cceda::meshing::readGmshMsh41(
-        meshInput,
-        {
-          effectiveOptimization.sourceGeometryRevision,
-          utcTimestamp().toStdString(),
-          backendVersion.toStdString(),
-          decodedInput.mesh->conformity,
-        },
-        *mshWrite.mapping,
-        {
-          512ULL * 1024ULL * 1024ULL,
-          64ULL * 1024ULL,
-          10'000'000,
-          40'000'000,
-          MaximumMshEntityBlocks,
-        });
-    meshInput.close();
-    if (!converted.succeeded())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-        QString("Cannot convert optimized Gmsh output at line %1: %2")
-          .arg(converted.line)
-          .arg(QString::fromStdString(converted.detail)));
-    }
-
-    qint64 optNodes = static_cast<qint64>(converted.mesh->nodes.size());
-    qint64 optTriangles = 0;
-    qint64 optTetrahedra = 0;
-    for (const auto& element : converted.mesh->elements)
-    {
-      if (element.type == cceda::domain::MeshElementType::Triangle3)
-      {
-        ++optTriangles;
-      }
-      else if (element.type == cceda::domain::MeshElementType::Tetrahedron4)
-      {
-        ++optTetrahedra;
-      }
-    }
-    const qint64 optElements = optTriangles + optTetrahedra;
-
-    sendProgress(jobId, "evaluating-quality", 80, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "evaluating-quality"))
-    {
-      return *limited;
-    }
-    const cceda::mesh_quality::MeshQualityEvaluationResult evaluated =
-      cceda::mesh_quality::evaluateMeshQuality(
-        *converted.mesh,
-        cceda::domain::MeshValidationMode::WorkerArtifact);
-    if (!evaluated.succeeded())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_QUALITY_INVALID", "evaluating-quality",
-        "Optimized neutral mesh quality evaluation rejected the mesh structure");
-    }
-    const cceda::meshing::MeshQualityJsonWriteResult qualityJson =
-      cceda::meshing::writeMeshQualityJson(*evaluated.report, jobId);
-    if (!qualityJson.succeeded()
-      || !writeByteArrayAtomically(*qualityPath, qualityJson.bytes, error))
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality",
-        qualityJson.succeeded() ? error : qualityJson.detail);
-    }
-    const QString qualityHash = sha256(*qualityPath, error);
-    if (qualityHash.isEmpty())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality", error);
-    }
-    if (const auto cancelled =
-        checkOptCancellation(nullptr, "evaluating-quality"))
-    {
-      return *cancelled;
-    }
-
-    sendProgress(jobId, "writing-result", 85, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "writing-result"))
-    {
-      return *limited;
-    }
-    const cceda::meshing::MeshBinaryWriteResult encoded =
-      cceda::meshing::writeMeshBinary(
-        *converted.mesh,
-        cceda::domain::MeshValidationMode::WorkerArtifact);
-    if (!encoded.succeeded()
-      || !writeBinaryAtomically(*meshBinaryPath, encoded.bytes, error))
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-        encoded.succeeded()
-          ? error
-          : QString("Cannot encode optimized neutral mesh: %1")
-              .arg(QString::fromStdString(encoded.detail)));
-    }
-    const QString meshBinaryHash = sha256(*meshBinaryPath, error);
-    if (meshBinaryHash.isEmpty())
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
-    }
-    if (const auto cancelled = checkOptCancellation(nullptr, "writing-result"))
-    {
-      return *cancelled;
-    }
-    if (QFileInfo::exists(*meshPath)
-      || !QFile::rename(temporaryMeshPath, *meshPath))
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-        "Cannot publish the optimized intermediate mesh");
-    }
-
-    const QJsonObject effectiveOptimizationJson{
-      {"mode", optModeId},
-      {"maximumThreads",
-        static_cast<qint64>(effectiveOptimization.maximumThreads)},
-    };
-    const QJsonObject effectiveResourceLimitsJson{
-      {"maximumElapsedMilliseconds",
-        static_cast<qint64>(effectiveResourceLimits.maximumElapsedMilliseconds)},
-      {"maximumWorkingSetBytes",
-        static_cast<qint64>(effectiveResourceLimits.maximumWorkingSetBytes)},
-    };
-    sendProgress(jobId, "completed", 100, telemetry);
-    if (const auto limited = checkOptResourceLimits(nullptr, "completed"))
-    {
-      return *limited;
-    }
-    const QJsonObject statistics = telemetry.statistics();
-    const QJsonObject result{
-      {"experimental", true},
-      {"jobKind", "optimize"},
-      {"format", "gmsh-msh-4.1-intermediate"},
-      {"jobId", jobId},
-      {"sourceGeometryRevision", geometryRevision},
-      {"targetMeshRevision", targetMeshRevision},
-      {"backendId", "gmsh"},
-      {"backendVersion", backendVersion},
-      {"meshPath", output.value("meshPath").toString()},
-      {"meshSha256", meshHash},
-      {"meshBinaryPath", output.value("meshBinaryPath").toString()},
-      {"meshBinarySha256", meshBinaryHash},
-      {"qualityPath", output.value("qualityPath").toString()},
-      {"qualitySha256", qualityHash},
-      {"effectiveOptimization", effectiveOptimizationJson},
-      {"effectiveResourceLimits", effectiveResourceLimitsJson},
-      {"statistics", statistics},
-      {"counts", QJsonObject{
-        {"nodes", optNodes},
-        {"elements", optElements},
-        {"triangles", optTriangles},
-        {"tetrahedra", optTetrahedra},
-      }},
-    };
-    if (!writeJsonAtomically(*resultPath, result, error))
-    {
-      removeOptArtifacts();
-      return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
-    }
-    if (const auto cancelled = checkOptCancellation(nullptr, "writing-result"))
-    {
-      return *cancelled;
-    }
-    sendMessage("result", jobId, QJsonObject{
-      {"status", "experimental-success"},
-      {"sourceGeometryRevision", geometryRevision},
-      {"targetMeshRevision", targetMeshRevision},
-      {"resultPath", output.value("resultPath").toString()},
-      {"nodeCount", optNodes},
-      {"triangleCount", optTriangles},
-      {"tetrahedronCount", optTetrahedra},
-      {"meshSha256", meshHash},
-      {"meshBinarySha256", meshBinaryHash},
-      {"qualitySha256", qualityHash},
-      {"effectiveOptimization", effectiveOptimizationJson},
-      {"effectiveResourceLimits", effectiveResourceLimitsJson},
-      {"statistics", statistics},
-    });
-    return 0;
+    return runOptimizationJob(
+      jobId, workspace, requestObject, backendVersion, controlChannel, telemetry);
   }
 
   if (!hasOnlyKeys(*request,
@@ -1810,8 +1785,6 @@ int main(int argc, char* argv[])
   if (inputRelativePath != "geometry/input.brep"
     || geometryMapArtifact.value("path").toString()
       != "geometry/geometry-map.json"
-    || output.value("meshPath").toString()
-      != "output/gmsh-intermediate.msh"
     || output.value("meshBinaryPath").toString()
       != "output/result.meshbin"
     || output.value("qualityPath").toString()
@@ -1879,42 +1852,29 @@ int main(int argc, char* argv[])
         ? "Geometry map revision does not match request.json"
         : QString("Geometry map is invalid: %1").arg(parsed.detail));
   }
-  sendProgress(jobId, "preparing-topology", 25, telemetry);
   const cceda::meshing::GeometryMap parsedGeometryMap = *parsed.map;
+
   const auto resolvedGeometryMapResultPath = workspacePath(
     workspace, output.value("geometryMapResultPath").toString(), error);
-  if (!resolvedGeometryMapResultPath)
-  {
-    return fail(jobId, "MESH_INPUT_INVALID", "initializing", error);
-  }
-  const QString geometryMapResultPath = *resolvedGeometryMapResultPath;
-
-  const auto meshPath = workspacePath(workspace, output.value("meshPath").toString(), error);
   const auto meshBinaryPath = workspacePath(
     workspace, output.value("meshBinaryPath").toString(), error);
   const auto qualityPath = workspacePath(
     workspace, output.value("qualityPath").toString(), error);
-  const auto resultPath = workspacePath(workspace, output.value("resultPath").toString(), error);
+  const auto resultPath = workspacePath(
+    workspace, output.value("resultPath").toString(), error);
   const auto logPath = workspacePath(workspace, "logs/gmsh.log", error);
-  if (!meshPath || !meshBinaryPath || !qualityPath || !resultPath || !logPath)
+  if (!resolvedGeometryMapResultPath || !meshBinaryPath
+    || !qualityPath || !resultPath || !logPath)
   {
     return fail(jobId, "MESH_INPUT_INVALID", "initializing", error);
   }
-  const QFileInfo meshFileInfo(*meshPath);
-  if (meshFileInfo.suffix().compare("msh", Qt::CaseInsensitive) != 0)
-  {
-    return fail(jobId, "MESH_INPUT_INVALID", "initializing",
-      "Experimental mesh output must use the .msh extension");
-  }
+  const QString geometryMapResultPath = *resolvedGeometryMapResultPath;
   if (QFileInfo(*meshBinaryPath).suffix().compare("meshbin", Qt::CaseInsensitive) != 0)
   {
     return fail(jobId, "MESH_INPUT_INVALID", "initializing",
       "Neutral mesh output must use the .meshbin extension");
   }
-  const QString temporaryMeshPath = meshFileInfo.dir().filePath(
-    meshFileInfo.completeBaseName() + ".tmp." + meshFileInfo.suffix());
-  if (!QDir().mkpath(QFileInfo(*meshPath).absolutePath())
-    || !QDir().mkpath(QFileInfo(*meshBinaryPath).absolutePath())
+  if (!QDir().mkpath(QFileInfo(*meshBinaryPath).absolutePath())
     || !QDir().mkpath(QFileInfo(*qualityPath).absolutePath())
     || !QDir().mkpath(QFileInfo(*resultPath).absolutePath())
     || !QDir().mkpath(QFileInfo(geometryMapResultPath).absolutePath())
@@ -1923,70 +1883,6 @@ int main(int argc, char* argv[])
     return fail(jobId, "MESH_INPUT_INVALID", "initializing",
       "Cannot create controlled output directories");
   }
-
-  const auto removePublishedArtifacts = [&] {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*meshPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(geometryMapResultPath);
-    QFile::remove(*qualityPath);
-    QFile::remove(*resultPath);
-  };
-
-
-  auto checkCancellation =
-    [&](QProcess* backendProcess, const QString& stage) -> std::optional<int> {
-      const ControlReadResult control = controlChannel.poll();
-      if (control.status == ControlReadStatus::None)
-      {
-        return std::nullopt;
-      }
-      if (control.status == ControlReadStatus::Closed
-        || control.status == ControlReadStatus::Error)
-      {
-        if (backendProcess != nullptr
-          && backendProcess->state() != QProcess::NotRunning)
-        {
-          backendProcess->kill();
-          backendProcess->waitForFinished(5000);
-        }
-        removePublishedArtifacts();
-        return fail(jobId, "MESH_WORKER_LOST", stage, control.error);
-      }
-
-      QString cancellationError;
-      const auto cancellation =
-        parseCancellation(control.message, jobId, cancellationError);
-      if (!cancellation)
-      {
-        if (backendProcess != nullptr
-          && backendProcess->state() != QProcess::NotRunning)
-        {
-          backendProcess->kill();
-          backendProcess->waitForFinished(5000);
-        }
-        removePublishedArtifacts();
-        return fail(jobId, "MESH_PROTOCOL_INCOMPATIBLE", stage, cancellationError);
-      }
-
-      sendMessage("cancelAck", jobId, QJsonObject{
-        {"reason", cancellation->reason},
-        {"deadlineUtc", cancellation->deadlineUtc},
-      });
-      if (backendProcess != nullptr
-        && backendProcess->state() != QProcess::NotRunning)
-      {
-        backendProcess->kill();
-        backendProcess->waitForFinished(5000);
-      }
-      removePublishedArtifacts();
-      sendMessage("cancelled", jobId, QJsonObject{
-        {"reason", cancellation->reason},
-        {"stage", stage},
-        {"forced", false},
-      });
-      return 0;
-    };
 
   const cceda::domain::MeshGenerationSettings effectiveSettings{
     settings.value("minimumSizeMm").toDouble(),
@@ -2007,216 +1903,487 @@ int main(int argc, char* argv[])
       "Meshing settings or resource limits are outside protocol-0.1 limits");
   }
 
-  const auto checkResourceLimits =
-    [&](QProcess* backendProcess, const QString& stage) -> std::optional<int> {
-      const bool elapsedExceeded =
-        effectiveResourceLimits.maximumElapsedMilliseconds > 0
-        && telemetry.elapsedMilliseconds()
-          >= effectiveResourceLimits.maximumElapsedMilliseconds;
-      const bool workingSetExceeded =
-        effectiveResourceLimits.maximumWorkingSetBytes > 0
-        && telemetry.workingSetBytes()
-          >= effectiveResourceLimits.maximumWorkingSetBytes;
-      if (!elapsedExceeded && !workingSetExceeded)
-      {
-        return std::nullopt;
-      }
-      if (backendProcess != nullptr
-        && backendProcess->state() != QProcess::NotRunning)
-      {
-        backendProcess->kill();
-        backendProcess->waitForFinished(5000);
-      }
-      removePublishedArtifacts();
-      return fail(jobId, "MESH_RESOURCE_LIMIT", stage,
-        elapsedExceeded
-          ? QString("Meshing exceeded the configured %1 ms wall-clock limit")
-              .arg(effectiveResourceLimits.maximumElapsedMilliseconds)
-          : QString("Meshing exceeded the configured %1 byte working-set limit")
-              .arg(effectiveResourceLimits.maximumWorkingSetBytes));
-    };
+  const auto removePublishedArtifacts = [&] {
+    QFile::remove(*meshBinaryPath);
+    QFile::remove(geometryMapResultPath);
+    QFile::remove(*qualityPath);
+    QFile::remove(*resultPath);
+  };
+  WorkerRuntimeGuard guard(
+    jobId, controlChannel, telemetry, effectiveResourceLimits, removePublishedArtifacts);
+
+  // Order snapshot regions by their exact 1-based BREP compound Solid index.
+  std::vector<const cceda::meshing::GeometryMapRegion*> orderedRegions;
+  orderedRegions.reserve(parsedGeometryMap.regions.size());
+  for (const auto& region : parsedGeometryMap.regions)
+  {
+    orderedRegions.push_back(&region);
+  }
+  std::sort(orderedRegions.begin(), orderedRegions.end(),
+    [](const cceda::meshing::GeometryMapRegion* left,
+       const cceda::meshing::GeometryMapRegion* right) {
+      return left->brepSolidIndex < right->brepSolidIndex;
+    });
+  for (std::size_t index = 0; index < orderedRegions.size(); ++index)
+  {
+    if (orderedRegions[index]->brepSolidIndex != static_cast<std::uint64_t>(index + 1))
+    {
+      return fail(jobId, "MESH_INPUT_INVALID", "loading-geometry",
+        "Geometry map brepSolidIndex values must form a contiguous 1..N sequence");
+    }
+  }
 
   sendProgress(jobId, "loading-geometry", 15, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "loading-geometry"))
+  if (const auto limited = guard.checkResourceLimits("loading-geometry"))
   {
     return *limited;
   }
-  sendProgress(jobId, "generating-volume", 35, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "generating-volume"))
+
+  std::vector<std::string> diagnosticLog;
+  std::vector<int> importedVolumeTags;
+  const std::string nativeInputPath = QFile::encodeName(*inputPath).toStdString();
+  const auto importRun = guard.runMonitored(
+    "loading-geometry", 15, [&](QString& workError) -> bool {
+      gmsh::logger::start();
+      gmsh::clear();
+      gmsh::model::add("mesh-job");
+      gmsh::vectorpair importedDimTags;
+      gmsh::model::occ::importShapes(
+        nativeInputPath, importedDimTags, /*highestDimOnly=*/true, "brep");
+      gmsh::model::occ::synchronize();
+
+      importedVolumeTags.clear();
+      for (const auto& [dim, tag] : importedDimTags)
+      {
+        if (dim == 3 && tag > 0)
+        {
+          importedVolumeTags.push_back(tag);
+        }
+      }
+      drainGmshLogger(diagnosticLog);
+      gmsh::logger::stop();
+      if (importedVolumeTags.empty())
+      {
+        workError = "Gmsh SDK imported no 3D volumes from input.brep";
+        return false;
+      }
+      return true;
+    });
+  writeDiagnosticLog(*logPath, diagnosticLog);
+  if (importRun.terminalExitCode)
+  {
+    return *importRun.terminalExitCode;
+  }
+  if (!importRun.succeeded)
+  {
+    return fail(jobId, "MESH_GEOMETRY_LOAD_FAILED", "loading-geometry",
+      importRun.error.isEmpty()
+        ? QStringLiteral("Gmsh SDK could not load input.brep; see logs/gmsh.log")
+        : importRun.error);
+  }
+
+  sendProgress(jobId, "preparing-topology", 25, telemetry);
+  if (const auto limited = guard.checkResourceLimits("preparing-topology"))
   {
     return *limited;
   }
-  if (const auto cancelled = checkCancellation(nullptr, "generating-volume"))
+  if (const auto cancelled = guard.checkCancellation("preparing-topology"))
   {
     return *cancelled;
   }
-  QFile::remove(temporaryMeshPath);
-  QStringList gmshArguments{
-    *inputPath,
-    "-3",
-    "-format", "msh4",
-    "-o", temporaryMeshPath,
-    "-nopopup",
-    "-v", "4",
-    "-algo", gmshAlgorithmId(effectiveSettings.algorithm),
-  };
-  if (effectiveSettings.minimumSizeMm > 0.0)
+
+  // Exact Gmsh SDK dimTag provenance: bind each snapshot region directly to the
+  // volume dimTag(s) returned by occ::importShapes in deterministic BREP order.
+  // This resolves nested, concentric, and identical-AABB Solids without relying
+  // on approximate AABB matching.
+  std::vector<MappedRegion> mappedRegions;
+  mappedRegions.reserve(orderedRegions.size());
+  if (orderedRegions.size() == 1)
   {
-    gmshArguments << "-clmin"
-      << QString::number(effectiveSettings.minimumSizeMm, 'g', 17);
+    MappedRegion single;
+    single.region = orderedRegions.front();
+    single.volumeTags = importedVolumeTags;
+    std::sort(single.volumeTags.begin(), single.volumeTags.end());
+    if (!collectBoundarySurfaces(single.volumeTags, single.surfaceTags, error))
+    {
+      return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED",
+        "preparing-topology", error);
+    }
+    mappedRegions.push_back(std::move(single));
   }
-  if (effectiveSettings.maximumSizeMm > 0.0)
+  else
   {
-    gmshArguments << "-clmax"
-      << QString::number(effectiveSettings.maximumSizeMm, 'g', 17);
-  }
-  if (effectiveSettings.curvatureElementsPerCircle > 0)
-  {
-    gmshArguments << "-clcurv"
-      << QString::number(effectiveSettings.curvatureElementsPerCircle);
-  }
-  if (effectiveSettings.optimizeTetrahedra)
-  {
-    gmshArguments << "-optimize";
-  }
-  if (effectiveSettings.maximumThreads > 0)
-  {
-    gmshArguments << "-nt"
-      << QString::number(effectiveSettings.maximumThreads);
+    if (importedVolumeTags.size() != orderedRegions.size())
+    {
+      return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED", "preparing-topology",
+        QString("Gmsh SDK imported %1 volume(s) from input.brep, expected %2 snapshot region(s)")
+          .arg(static_cast<qulonglong>(importedVolumeTags.size()))
+          .arg(static_cast<qulonglong>(orderedRegions.size())));
+    }
+    for (std::size_t index = 0; index < orderedRegions.size(); ++index)
+    {
+      MappedRegion mapped;
+      mapped.region = orderedRegions[index];
+      mapped.volumeTags = {importedVolumeTags[index]};
+      if (!collectBoundarySurfaces(mapped.volumeTags, mapped.surfaceTags, error))
+      {
+        return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED", "preparing-topology",
+          QString("Region %1 (%2): %3")
+            .arg(static_cast<qulonglong>(mapped.region->regionId))
+            .arg(mapped.region->solidGeometryId, error),
+          {mapped.region->solidGeometryId});
+      }
+      mappedRegions.push_back(std::move(mapped));
+    }
   }
 
-  QProcess gmsh;
-  gmsh.setWorkingDirectory(workspace);
-  gmsh.setProcessChannelMode(QProcess::MergedChannels);
-  gmsh.setStandardInputFile(QProcess::nullDevice());
-  gmsh.setStandardOutputFile(*logPath, QIODevice::Truncate);
-  gmsh.start(gmshExecutable, gmshArguments, QIODevice::ReadOnly);
-  if (!gmsh.waitForStarted(5000))
+  applyMeshGenerationOptions(effectiveSettings);
+
+  cceda::domain::MeshModel neutralMesh;
+  neutralMesh.meshRevision = 0;
+  neutralMesh.sourceGeometryRevision =
+    static_cast<cceda::domain::GeometryRevision>(geometryRevision);
+  neutralMesh.creationTimeUtc = utcTimestamp().toStdString();
+  neutralMesh.backendId = "gmsh";
+  neutralMesh.backendVersion = backendVersion.toStdString();
+  neutralMesh.conformity = parsedGeometryMap.mode == "conformal-multi-region"
+    ? cceda::domain::MeshConformity::Conformal
+    : cceda::domain::MeshConformity::NonConformal;
+
+  std::uint64_t totalTriangles = 0;
+  std::uint64_t totalTetrahedra = 0;
+  cceda::domain::MeshNodeId nextNodeId = 1;
+  cceda::domain::MeshElementId nextElementId = 1;
+  QJsonArray serializedRegions;
+
+  if (parsedGeometryMap.mode == "independent-solids")
   {
-    gmsh.kill();
-    gmsh.waitForFinished(5000);
-    return fail(jobId, "MESH_WORKER_LOST", "generating-volume",
-      QString("Gmsh did not start: %1").arg(gmsh.errorString()));
-  }
-  sendProgress(jobId, "generating-volume", 35, telemetry, &gmsh);
-  if (const auto limited = checkResourceLimits(&gmsh, "generating-volume"))
-  {
-    return *limited;
-  }
-  QElapsedTimer telemetryUpdate;
-  telemetryUpdate.start();
-  while (gmsh.state() != QProcess::NotRunning)
-  {
-    if (const auto cancelled = checkCancellation(&gmsh, "generating-volume"))
+    // True per-Solid fault isolation (04-meshing-protocol.md §10): mesh each
+    // Solid independently with MeshOnlyVisible=1 and a clean mesh state between
+    // Solids so one defective Solid reports its exact GeometryId without
+    // aborting or corrupting meshing of remaining healthy Solids.
+    gmsh::vectorpair allModelEntities;
+    gmsh::model::getEntities(allModelEntities);
+    gmsh::option::setNumber("Mesh.MeshOnlyVisible", 1.0);
+
+    QStringList failedGeometryIds;
+    QStringList succeededGeometryIds;
+    QStringList failureDetails;
+
+    const std::size_t totalSolids = mappedRegions.size();
+    for (std::size_t solidIndex = 0; solidIndex < totalSolids; ++solidIndex)
     {
-      return *cancelled;
-    }
-    if (const auto limited = checkResourceLimits(&gmsh, "generating-volume"))
-    {
-      return *limited;
-    }
-    if (gmsh.waitForFinished(25))
-    {
-      break;
-    }
-    if (telemetryUpdate.elapsed() >= 250)
-    {
-      sendProgress(jobId, "generating-volume", 35, telemetry, &gmsh);
-      telemetryUpdate.restart();
-      if (const auto limited =
-          checkResourceLimits(&gmsh, "generating-volume"))
+      const MappedRegion& mapped = mappedRegions[solidIndex];
+      const int percent = 30
+        + static_cast<int>((40 * (solidIndex + 1)) / (std::max<std::size_t>(1, totalSolids)));
+      sendProgress(jobId, "generating-volume", percent, telemetry);
+      if (const auto limited = guard.checkResourceLimits("generating-volume"))
       {
         return *limited;
       }
+      if (const auto cancelled = guard.checkCancellation("generating-volume"))
+      {
+        return *cancelled;
+      }
+
+      const std::string solidIdStd = mapped.region->solidGeometryId.toStdString();
+      const auto solidGeomIndex = neutralMesh.internGeometryId(solidIdStd);
+      std::uint64_t solidTriangles = 0;
+      std::uint64_t solidTetrahedra = 0;
+      const std::size_t nodesBefore = neutralMesh.nodes.size();
+      const std::size_t elementsBefore = neutralMesh.elements.size();
+      const cceda::domain::MeshNodeId nextNodeBefore = nextNodeId;
+      const cceda::domain::MeshElementId nextElementBefore = nextElementId;
+
+      const auto solidRun = guard.runMonitored(
+        "generating-volume", percent, [&](QString& workError) -> bool {
+          gmsh::logger::start();
+          gmsh::model::mesh::clear();
+          gmsh::model::setVisibility(allModelEntities, 0, /*recursive=*/true);
+
+          gmsh::vectorpair solidVolumes;
+          solidVolumes.reserve(mapped.volumeTags.size());
+          for (const int vTag : mapped.volumeTags)
+          {
+            solidVolumes.emplace_back(3, vTag);
+          }
+          gmsh::model::setVisibility(solidVolumes, 1, /*recursive=*/true);
+
+          gmsh::model::mesh::generate(3);
+
+          GmshNodeCoordinateLookup nodeLookup;
+          if (!nodeLookup.populate(workError))
+          {
+            drainGmshLogger(diagnosticLog);
+            gmsh::logger::stop();
+            return false;
+          }
+
+          std::unordered_map<std::size_t, cceda::domain::MeshNodeId> localNodeMap;
+          for (const int sTag : mapped.surfaceTags)
+          {
+            if (!appendEntityElements(
+                  2, sTag, GmshElementTypeTriangle3, mapped.region->regionId,
+                  solidGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
+                  nextNodeId, nextElementId, neutralMesh, solidTriangles, workError))
+            {
+              drainGmshLogger(diagnosticLog);
+              gmsh::logger::stop();
+              return false;
+            }
+          }
+          for (const int vTag : mapped.volumeTags)
+          {
+            if (!appendEntityElements(
+                  3, vTag, GmshElementTypeTetrahedron4, mapped.region->regionId,
+                  solidGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
+                  nextNodeId, nextElementId, neutralMesh, solidTetrahedra, workError))
+            {
+              drainGmshLogger(diagnosticLog);
+              gmsh::logger::stop();
+              return false;
+            }
+          }
+
+          drainGmshLogger(diagnosticLog);
+          gmsh::logger::stop();
+          if (solidTriangles == 0 || solidTetrahedra == 0)
+          {
+            workError = QString(
+              "Solid produced incomplete mesh (%1 triangles, %2 tetrahedra)")
+              .arg(static_cast<qulonglong>(solidTriangles))
+              .arg(static_cast<qulonglong>(solidTetrahedra));
+            return false;
+          }
+          return true;
+        });
+
+      if (solidRun.terminalExitCode)
+      {
+        writeDiagnosticLog(*logPath, diagnosticLog);
+        return *solidRun.terminalExitCode;
+      }
+
+      if (!solidRun.succeeded)
+      {
+        neutralMesh.nodes.resize(nodesBefore);
+        neutralMesh.elements.resize(elementsBefore);
+        nextNodeId = nextNodeBefore;
+        nextElementId = nextElementBefore;
+        try
+        {
+          gmsh::model::mesh::clear();
+        }
+        catch (...)
+        {
+        }
+        const QString reason = solidRun.error.isEmpty()
+          ? QStringLiteral("Gmsh failed to generate volume mesh")
+          : solidRun.error;
+        diagnosticLog.push_back(
+          "[CCEDA] [Solid " + solidIdStd + " (region "
+          + std::to_string(mapped.region->regionId) + ")] FAILED: "
+          + reason.toStdString());
+        failedGeometryIds.append(mapped.region->solidGeometryId);
+        failureDetails.append(
+          QString("%1: %2").arg(mapped.region->solidGeometryId, reason));
+        continue;
+      }
+
+      totalTriangles += solidTriangles;
+      totalTetrahedra += solidTetrahedra;
+      neutralMesh.regions.push_back({
+        mapped.region->regionId,
+        sourceGeometryIds(*mapped.region),
+      });
+      QJsonArray serializedVolumeTags;
+      for (const int vTag : mapped.volumeTags)
+      {
+        serializedVolumeTags.append(vTag);
+      }
+      serializedRegions.append(QJsonObject{
+        {"regionId", static_cast<qint64>(mapped.region->regionId)},
+        {"sourceSolidGeometryId", mapped.region->solidGeometryId},
+        {"sourceSolidGeometryIds", QJsonArray::fromStringList(
+          mapped.region->sourceSolidGeometryIds.isEmpty()
+            ? QStringList{mapped.region->solidGeometryId}
+            : mapped.region->sourceSolidGeometryIds)},
+        {"gmshVolumeEntityTags", serializedVolumeTags},
+      });
+      succeededGeometryIds.append(mapped.region->solidGeometryId);
+      diagnosticLog.push_back(
+        "[CCEDA] [Solid " + solidIdStd + " (region "
+        + std::to_string(mapped.region->regionId) + ")] SUCCEEDED: "
+        + std::to_string(neutralMesh.nodes.size() - nodesBefore) + " nodes, "
+        + std::to_string(solidTriangles) + " triangles, "
+        + std::to_string(solidTetrahedra) + " tetrahedra");
+    }
+
+    writeDiagnosticLog(*logPath, diagnosticLog);
+    if (!failedGeometryIds.isEmpty())
+    {
+      removePublishedArtifacts();
+      const QString summary = succeededGeometryIds.isEmpty()
+        ? QString("Independent meshing failed for %1 of %2 Solid(s) [%3] (%4); see logs/gmsh.log")
+            .arg(failedGeometryIds.size())
+            .arg(static_cast<qulonglong>(totalSolids))
+            .arg(failedGeometryIds.join(", "), failureDetails.join("; "))
+        : QString("Independent meshing failed for %1 of %2 Solid(s) [%3]; %4 healthy Solid(s) succeeded [%5] (%6); see logs/gmsh.log")
+            .arg(failedGeometryIds.size())
+            .arg(static_cast<qulonglong>(totalSolids))
+            .arg(failedGeometryIds.join(", "))
+            .arg(succeededGeometryIds.size())
+            .arg(succeededGeometryIds.join(", "), failureDetails.join("; "));
+      return fail(
+        jobId,
+        "MESH_VOLUME_GENERATION_FAILED",
+        "generating-volume",
+        summary,
+        failedGeometryIds,
+        succeededGeometryIds);
     }
   }
-  if (const auto cancelled = checkCancellation(&gmsh, "generating-volume"))
+  else
   {
-    return *cancelled;
-  }
-  if (gmsh.exitStatus() != QProcess::NormalExit || gmsh.exitCode() != 0
-    || !QFileInfo(temporaryMeshPath).isFile())
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_VOLUME_GENERATION_FAILED", "generating-volume",
-      QString("Gmsh exit code %1; see logs/gmsh.log").arg(gmsh.exitCode()));
-  }
+    // Conformal multi-region mode: mesh all imprinted regions together so shared
+    // interfaces have one consistent node and Triangle3 facet set, using exact
+    // dimTag provenance for region assignment.
+    gmsh::option::setNumber("Mesh.MeshOnlyVisible", 0.0);
+    sendProgress(jobId, "generating-volume", 35, telemetry);
+    if (const auto limited = guard.checkResourceLimits("generating-volume"))
+    {
+      return *limited;
+    }
+    if (const auto cancelled = guard.checkCancellation("generating-volume"))
+    {
+      return *cancelled;
+    }
 
-  sendProgress(jobId, "converting-mesh", 70, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "converting-mesh"))
-  {
-    return *limited;
-  }
-  const auto counts = readMeshCounts(temporaryMeshPath, error);
-  if (!counts)
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
-  }
-  const QString meshHash = sha256(temporaryMeshPath, error);
-  if (meshHash.isEmpty())
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
-  }
+    const auto conformalRun = guard.runMonitored(
+      "generating-volume", 35, [&](QString& workError) -> bool {
+        gmsh::logger::start();
+        gmsh::model::mesh::generate(3);
 
-  const auto resolvedMapping =
-    resolveGeometryMapMapping(parsedGeometryMap, *counts, error);
-  if (!resolvedMapping)
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_TOPOLOGY_PREPARATION_FAILED",
-      "preparing-topology", error);
-  }
+        GmshNodeCoordinateLookup nodeLookup;
+        if (!nodeLookup.populate(workError))
+        {
+          drainGmshLogger(diagnosticLog);
+          gmsh::logger::stop();
+          return false;
+        }
 
-  const QByteArray nativeMeshPath = QFile::encodeName(temporaryMeshPath);
-  std::ifstream meshInput(nativeMeshPath.constData(), std::ios::binary);
-  if (!meshInput.is_open())
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-      "Cannot open validated Gmsh output for neutral conversion");
-  }
-  const cceda::meshing::GmshMsh41ReadResult converted =
-    cceda::meshing::readGmshMsh41(
-      meshInput,
-      {
-        static_cast<cceda::domain::GeometryRevision>(geometryRevision),
-        utcTimestamp().toStdString(),
-        backendVersion.toStdString(),
-        parsedGeometryMap.mode == "conformal-multi-region"
-          ? cceda::domain::MeshConformity::Conformal
-          : cceda::domain::MeshConformity::NonConformal,
-      },
-      resolvedMapping->meshMapping,
-      {
-        512ULL * 1024ULL * 1024ULL,
-        64ULL * 1024ULL,
-        10'000'000,
-        40'000'000,
-        MaximumMshEntityBlocks,
+        std::unordered_map<std::size_t, cceda::domain::MeshNodeId> sharedNodeMap;
+        std::unordered_set<int> assignedSurfaceTags;
+        for (const MappedRegion& mapped : mappedRegions)
+        {
+          const std::string solidIdStd = mapped.region->solidGeometryId.toStdString();
+          const auto solidGeomIndex = neutralMesh.internGeometryId(solidIdStd);
+          std::uint64_t regionTriangles = 0;
+          std::uint64_t regionTetrahedra = 0;
+
+          for (const int sTag : mapped.surfaceTags)
+          {
+            if (!assignedSurfaceTags.insert(sTag).second)
+            {
+              continue;
+            }
+            if (!appendEntityElements(
+                  2, sTag, GmshElementTypeTriangle3, mapped.region->regionId,
+                  solidGeomIndex, cceda::domain::NoMeshGeometryId, nodeLookup,
+                  sharedNodeMap, nextNodeId, nextElementId, neutralMesh,
+                  regionTriangles, workError))
+            {
+              drainGmshLogger(diagnosticLog);
+              gmsh::logger::stop();
+              return false;
+            }
+          }
+          for (const int vTag : mapped.volumeTags)
+          {
+            if (!appendEntityElements(
+                  3, vTag, GmshElementTypeTetrahedron4, mapped.region->regionId,
+                  solidGeomIndex, cceda::domain::NoMeshGeometryId, nodeLookup,
+                  sharedNodeMap, nextNodeId, nextElementId, neutralMesh,
+                  regionTetrahedra, workError))
+            {
+              drainGmshLogger(diagnosticLog);
+              gmsh::logger::stop();
+              return false;
+            }
+          }
+          if (regionTetrahedra == 0)
+          {
+            workError = QString("Conformal region %1 (%2) produced no tetrahedra")
+              .arg(static_cast<qulonglong>(mapped.region->regionId))
+              .arg(mapped.region->solidGeometryId);
+            drainGmshLogger(diagnosticLog);
+            gmsh::logger::stop();
+            return false;
+          }
+
+          totalTriangles += regionTriangles;
+          totalTetrahedra += regionTetrahedra;
+          neutralMesh.regions.push_back({
+            mapped.region->regionId,
+            sourceGeometryIds(*mapped.region),
+          });
+          QJsonArray serializedVolumeTags;
+          for (const int vTag : mapped.volumeTags)
+          {
+            serializedVolumeTags.append(vTag);
+          }
+          serializedRegions.append(QJsonObject{
+            {"regionId", static_cast<qint64>(mapped.region->regionId)},
+            {"sourceSolidGeometryId", mapped.region->solidGeometryId},
+            {"sourceSolidGeometryIds", QJsonArray::fromStringList(
+              mapped.region->sourceSolidGeometryIds.isEmpty()
+                ? QStringList{mapped.region->solidGeometryId}
+                : mapped.region->sourceSolidGeometryIds)},
+            {"gmshVolumeEntityTags", serializedVolumeTags},
+          });
+        }
+
+        drainGmshLogger(diagnosticLog);
+        gmsh::logger::stop();
+        if (totalTriangles == 0 || totalTetrahedra == 0)
+        {
+          workError = "Conformal mesh produced no Triangle3 or Tetrahedron4 elements";
+          return false;
+        }
+        return true;
       });
-  meshInput.close();
-  if (!converted.succeeded())
-  {
-    QFile::remove(temporaryMeshPath);
-    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-      QString("Cannot convert Gmsh output at line %1: %2")
-        .arg(converted.line)
-        .arg(QString::fromStdString(converted.detail)));
+
+    writeDiagnosticLog(*logPath, diagnosticLog);
+    if (conformalRun.terminalExitCode)
+    {
+      return *conformalRun.terminalExitCode;
+    }
+    if (!conformalRun.succeeded)
+    {
+      removePublishedArtifacts();
+      return fail(jobId, "MESH_VOLUME_GENERATION_FAILED", "generating-volume",
+        conformalRun.error.isEmpty()
+          ? QStringLiteral("Gmsh SDK conformal meshing failed; see logs/gmsh.log")
+          : QString("%1; see logs/gmsh.log").arg(conformalRun.error));
+    }
   }
+
+  const qint64 totalNodes = static_cast<qint64>(neutralMesh.nodes.size());
+  const qint64 totalElements =
+    static_cast<qint64>(totalTriangles + totalTetrahedra);
+
   sendProgress(jobId, "evaluating-quality", 80, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "evaluating-quality"))
+  if (const auto limited = guard.checkResourceLimits("evaluating-quality"))
   {
     return *limited;
   }
   const cceda::mesh_quality::MeshQualityEvaluationResult evaluated =
     cceda::mesh_quality::evaluateMeshQuality(
-      *converted.mesh,
+      neutralMesh,
       cceda::domain::MeshValidationMode::WorkerArtifact);
   if (!evaluated.succeeded() || !evaluated.report->validForCommit())
   {
-    QFile::remove(temporaryMeshPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_QUALITY_INVALID", "evaluating-quality",
       evaluated.succeeded()
         ? "Neutral mesh contains commit-blocking quality issues"
@@ -2225,41 +2392,36 @@ int main(int argc, char* argv[])
   const cceda::meshing::MeshQualityJsonWriteResult qualityJson =
     cceda::meshing::writeMeshQualityJson(*evaluated.report, jobId);
   if (!qualityJson.succeeded()
-      || !writeByteArrayAtomically(*qualityPath, qualityJson.bytes, error))
+    || !writeByteArrayAtomically(*qualityPath, qualityJson.bytes, error))
   {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*qualityPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality",
       qualityJson.succeeded() ? error : qualityJson.detail);
   }
   const QString qualityHash = sha256(*qualityPath, error);
   if (qualityHash.isEmpty())
   {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*qualityPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "evaluating-quality", error);
   }
-  if (const auto cancelled =
-      checkCancellation(nullptr, "evaluating-quality"))
+  if (const auto cancelled = guard.checkCancellation("evaluating-quality"))
   {
     return *cancelled;
   }
+
   sendProgress(jobId, "writing-result", 85, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "writing-result"))
+  if (const auto limited = guard.checkResourceLimits("writing-result"))
   {
     return *limited;
   }
-
   const cceda::meshing::MeshBinaryWriteResult encoded =
     cceda::meshing::writeMeshBinary(
-      *converted.mesh,
+      neutralMesh,
       cceda::domain::MeshValidationMode::WorkerArtifact);
   if (!encoded.succeeded()
     || !writeBinaryAtomically(*meshBinaryPath, encoded.bytes, error))
   {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*qualityPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
       encoded.succeeded()
         ? error
@@ -2269,22 +2431,12 @@ int main(int argc, char* argv[])
   const QString meshBinaryHash = sha256(*meshBinaryPath, error);
   if (meshBinaryHash.isEmpty())
   {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*qualityPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
   }
-  if (const auto cancelled = checkCancellation(nullptr, "writing-result"))
+  if (const auto cancelled = guard.checkCancellation("writing-result"))
   {
     return *cancelled;
-  }
-  if (QFileInfo::exists(*meshPath) || !QFile::rename(temporaryMeshPath, *meshPath))
-  {
-    QFile::remove(temporaryMeshPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*qualityPath);
-    return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result",
-      "Cannot publish the validated experimental mesh");
   }
 
   const QJsonObject geometryMapResult{
@@ -2296,22 +2448,17 @@ int main(int argc, char* argv[])
     {"jobId", jobId},
     {"sourceGeometryRevision", geometryRevision},
     {"mode", parsedGeometryMap.mode},
-    {"regions", resolvedMapping->serializedRegions},
+    {"regions", serializedRegions},
   };
   if (!writeJsonAtomically(geometryMapResultPath, geometryMapResult, error))
   {
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*qualityPath);
-    QFile::remove(*meshPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
   }
   const QString geometryMapResultHash = sha256(geometryMapResultPath, error);
   if (geometryMapResultHash.isEmpty())
   {
-    QFile::remove(geometryMapResultPath);
-    QFile::remove(*qualityPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*meshPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
   }
 
@@ -2331,20 +2478,18 @@ int main(int argc, char* argv[])
       static_cast<qint64>(effectiveResourceLimits.maximumWorkingSetBytes)},
   };
   sendProgress(jobId, "completed", 100, telemetry);
-  if (const auto limited = checkResourceLimits(nullptr, "completed"))
+  if (const auto limited = guard.checkResourceLimits("completed"))
   {
     return *limited;
   }
   const QJsonObject statistics = telemetry.statistics();
   QJsonObject result{
     {"experimental", true},
-    {"format", "gmsh-msh-4.1-intermediate"},
+    {"format", "gmsh-sdk-neutral-meshbin"},
     {"jobId", jobId},
     {"sourceGeometryRevision", geometryRevision},
     {"backendId", "gmsh"},
     {"backendVersion", backendVersion},
-    {"meshPath", output.value("meshPath").toString()},
-    {"meshSha256", meshHash},
     {"meshBinaryPath", output.value("meshBinaryPath").toString()},
     {"meshBinarySha256", meshBinaryHash},
     {"qualityPath", output.value("qualityPath").toString()},
@@ -2353,24 +2498,20 @@ int main(int argc, char* argv[])
     {"effectiveResourceLimits", effectiveResourceLimitsJson},
     {"statistics", statistics},
     {"counts", QJsonObject{
-      {"nodes", counts->nodes},
-      {"elements", counts->elements},
-      {"triangles", counts->triangles},
-      {"tetrahedra", counts->tetrahedra},
+      {"nodes", totalNodes},
+      {"elements", totalElements},
+      {"triangles", static_cast<qint64>(totalTriangles)},
+      {"tetrahedra", static_cast<qint64>(totalTetrahedra)},
     }},
+    {"geometryMapResultPath", output.value("geometryMapResultPath").toString()},
+    {"geometryMapResultSha256", geometryMapResultHash},
   };
-  result.insert("geometryMapResultPath",
-    output.value("geometryMapResultPath").toString());
-  result.insert("geometryMapResultSha256", geometryMapResultHash);
   if (!writeJsonAtomically(*resultPath, result, error))
   {
-    QFile::remove(geometryMapResultPath);
-    QFile::remove(*qualityPath);
-    QFile::remove(*meshBinaryPath);
-    QFile::remove(*meshPath);
+    removePublishedArtifacts();
     return fail(jobId, "MESH_OUTPUT_CORRUPT", "writing-result", error);
   }
-  if (const auto cancelled = checkCancellation(nullptr, "writing-result"))
+  if (const auto cancelled = guard.checkCancellation("writing-result"))
   {
     return *cancelled;
   }
@@ -2379,20 +2520,16 @@ int main(int argc, char* argv[])
     {"status", "experimental-success"},
     {"sourceGeometryRevision", geometryRevision},
     {"resultPath", output.value("resultPath").toString()},
-    {"nodeCount", counts->nodes},
-    {"triangleCount", counts->triangles},
-    {"tetrahedronCount", counts->tetrahedra},
-    {"meshSha256", meshHash},
+    {"nodeCount", totalNodes},
+    {"triangleCount", static_cast<qint64>(totalTriangles)},
+    {"tetrahedronCount", static_cast<qint64>(totalTetrahedra)},
     {"meshBinarySha256", meshBinaryHash},
     {"qualitySha256", qualityHash},
+    {"geometryMapResultSha256", geometryMapResultHash},
     {"effectiveSettings", effectiveSettingsJson},
     {"effectiveResourceLimits", effectiveResourceLimitsJson},
     {"statistics", statistics},
   };
-  if (!geometryMapResultHash.isEmpty())
-  {
-    successPayload.insert("geometryMapResultSha256", geometryMapResultHash);
-  }
   sendMessage("result", jobId, successPayload);
   return 0;
 }

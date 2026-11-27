@@ -382,9 +382,9 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 42: Gmsh SDK Worker Adapter, Exact Provenance, And True Independent-Solid Meshing
 
-- [ ] Build local Gmsh with `ENABLE_BUILD_LIB=ON` / `ENABLE_BUILD_SHARED=ON` and link the Gmsh C/C++ API strictly inside `cceda_gmsh_worker` (preserving process isolation and `domain` neutrality).
-- [ ] Replace CLI process spawning, multi-pass ASCII `.msh` text scanning, and fragile `1e-6 mm` AABB bounds-matching (`resolveGeometryMapMapping`) with direct OCCT/BREP import via Gmsh SDK `dimTag` provenance—resolving nested, concentric, or identical-AABB package Solids.
-- [ ] Execute `IndependentSolids` mode with true per-Solid fault isolation so a single defective Solid reports its exact `GeometryId` without aborting meshing of remaining valid Solids (`docs/spec/04-meshing-protocol.md` §10).
+- [x] Build local Gmsh with `ENABLE_BUILD_LIB=ON` / `ENABLE_BUILD_SHARED=ON` and link the Gmsh C/C++ API strictly inside `cceda_gmsh_worker` (preserving process isolation and `domain` neutrality).
+- [x] Replace CLI process spawning, multi-pass ASCII `.msh` text scanning, and fragile `1e-6 mm` AABB bounds-matching (`resolveGeometryMapMapping`) with direct OCCT/BREP import via Gmsh SDK `dimTag` provenance—resolving nested, concentric, or identical-AABB package Solids.
+- [x] Execute `IndependentSolids` mode with true per-Solid fault isolation so a single defective Solid reports its exact `GeometryId` without aborting meshing of remaining valid Solids (`docs/spec/04-meshing-protocol.md` §10).
 
 ### Phase 43: Face-Level Geometry Association And Surface Boundary Physical Groups
 

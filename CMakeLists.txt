@@ -39,14 +39,39 @@ set(OpenCASCADE_DIR
     "${_cceda_default_occt_dir}"
     CACHE PATH "Directory containing OpenCASCADEConfig.cmake (override via OpenCASCADE_DIR/CCEDA_OCCT_ROOT env var, -DOpenCASCADE_DIR, or CMakeUserPresets.json)")
 
+if(DEFINED ENV{CCEDA_GMSH_ROOT} AND NOT "$ENV{CCEDA_GMSH_ROOT}" STREQUAL "")
+    set(_cceda_default_gmsh_root "$ENV{CCEDA_GMSH_ROOT}")
+else()
+    set(_cceda_default_gmsh_root "D:/Projects/gmsh/install")
+endif()
+set(CCEDA_GMSH_ROOT
+    "${_cceda_default_gmsh_root}"
+    CACHE PATH "Gmsh SDK installation root (override via CCEDA_GMSH_ROOT env var, -DCCEDA_GMSH_ROOT, or CMakeUserPresets.json)")
+
 if(DEFINED ENV{CCEDA_GMSH_EXECUTABLE} AND NOT "$ENV{CCEDA_GMSH_EXECUTABLE}" STREQUAL "")
     set(_cceda_default_gmsh_executable "$ENV{CCEDA_GMSH_EXECUTABLE}")
 else()
-    set(_cceda_default_gmsh_executable "D:/Projects/gmsh/install/bin/gmsh.exe")
+    set(_cceda_default_gmsh_executable "${CCEDA_GMSH_ROOT}/bin/gmsh.exe")
 endif()
 set(CCEDA_GMSH_EXECUTABLE
     "${_cceda_default_gmsh_executable}"
-    CACHE FILEPATH "Gmsh executable used by workbench and Worker integration tests (override via CCEDA_GMSH_EXECUTABLE env var, -DCCEDA_GMSH_EXECUTABLE, or CMakeUserPresets.json)")
+    CACHE FILEPATH "Gmsh executable used by exporter readback tests (override via CCEDA_GMSH_EXECUTABLE env var, -DCCEDA_GMSH_EXECUTABLE, or CMakeUserPresets.json)")
+
+find_path(CCEDA_GMSH_INCLUDE_DIR
+    NAMES gmsh.h
+    HINTS "${CCEDA_GMSH_ROOT}/include"
+    NO_DEFAULT_PATH
+    REQUIRED)
+find_library(CCEDA_GMSH_SDK_LIBRARY
+    NAMES gmsh.dll.lib gmsh
+    HINTS "${CCEDA_GMSH_ROOT}/lib"
+    NO_DEFAULT_PATH
+    REQUIRED)
+find_file(CCEDA_GMSH_SDK_DLL
+    NAMES gmsh.dll
+    HINTS "${CCEDA_GMSH_ROOT}/lib" "${CCEDA_GMSH_ROOT}/bin"
+    NO_DEFAULT_PATH
+    REQUIRED)
 
 list(PREPEND CMAKE_PREFIX_PATH "${CCEDA_QT_ROOT}")
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent LinguistTools)
@@ -253,18 +278,26 @@ set_property(TARGET cceda_visualization_occ PROPERTY DISABLE_PRECOMPILE_HEADERS 
 
 qt_add_executable(cceda_gmsh_worker
     src/meshing/GmshExecutableWorker.cpp)
+target_include_directories(cceda_gmsh_worker PRIVATE
+    "${CCEDA_GMSH_INCLUDE_DIR}")
+target_compile_definitions(cceda_gmsh_worker PRIVATE GMSH_DLL)
 target_link_libraries(cceda_gmsh_worker PRIVATE
     Qt6::Core
     cceda_mesh_codec
-    cceda_mesh_gmsh
     cceda_mesh_quality_json
-    cceda_meshing_protocol)
+    cceda_meshing_protocol
+    "${CCEDA_GMSH_SDK_LIBRARY}")
 if(WIN32)
     target_link_libraries(cceda_gmsh_worker PRIVATE Psapi)
 endif()
 set_target_properties(cceda_gmsh_worker PROPERTIES
     WIN32_EXECUTABLE FALSE
     DISABLE_PRECOMPILE_HEADERS ON)
+add_custom_command(TARGET cceda_gmsh_worker POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CCEDA_GMSH_SDK_DLL}"
+            "$<TARGET_FILE_DIR:cceda_gmsh_worker>"
+    COMMENT "Copying Gmsh SDK runtime DLL for isolated worker")
 
 add_library(cceda_ui_widgets STATIC
     src/ui/GeometryTreeModel.cpp
@@ -492,6 +525,7 @@ if(BUILD_TESTING)
         cceda_meshing_worker_client
         cceda_mesh_quality_json
         cceda_geometry_occ
+        TKBO
         TKTopAlgo
         TKBRep
         TKPrim)
@@ -505,9 +539,9 @@ if(BUILD_TESTING)
                 ${CCEDA_GMSH_EXECUTABLE}
                 "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(meshing.worker_process PROPERTIES
-        TIMEOUT 30
+        TIMEOUT 45
         LABELS "integration;meshing"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 
     add_executable(cceda_domain_tests tests/ProjectStateTests.cpp)
     target_link_libraries(cceda_domain_tests PRIVATE cceda_domain)
@@ -671,7 +705,7 @@ if(BUILD_TESTING)
     set_tests_properties(meshing.worker_client PROPERTIES
         TIMEOUT 70
         LABELS "integration;meshing"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 
     add_executable(cceda_gmsh_job_workspace_tests
         tests/GmshExecutableJobWorkspaceTests.cpp)
@@ -704,6 +738,7 @@ if(BUILD_TESTING)
     target_link_libraries(cceda_meshing_job_controller_tests PRIVATE
         Qt6::Core
         cceda_application
+        cceda_mesh_quality_json
         cceda_geometry_occ
         TKTopAlgo
         TKBRep
@@ -720,7 +755,7 @@ if(BUILD_TESTING)
     set_tests_properties(application.meshing_job_controller PROPERTIES
         TIMEOUT 90
         LABELS "integration;application;meshing"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 
     add_executable(cceda_project_package_tests tests/ProjectPackageTests.cpp)
     target_link_libraries(cceda_project_package_tests PRIVATE cceda_project_package

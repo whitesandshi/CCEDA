@@ -303,9 +303,9 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Accelerate `OccGeometryValidationService::checkSolidPairs` on dense touching Solid arrays before falling back to `BRepAlgoAPI_Common`.
 
 ### 4. Gmsh SDK Worker Upgrade, Exact Entity Mapping & True Independent Meshing
-- [ ] Build local Gmsh with `ENABLE_BUILD_LIB=ON` and link the Gmsh C/C++ SDK strictly inside `cceda_gmsh_worker`.
-- [ ] Replace CLI invocation, multi-pass ASCII `.msh` scanning, and `1e-6 mm` AABB volume-bounds guessing with direct Gmsh SDK `dimTag` entity provenance (fixing nested/identical-AABB Solids).
-- [ ] Implement per-Solid fault isolation in `IndependentSolids` mode so individual Solid failures report exact `GeometryId` diagnostics without failing healthy Solids.
+- [x] Build local Gmsh with `ENABLE_BUILD_LIB=ON` and link the Gmsh C/C++ SDK strictly inside `cceda_gmsh_worker`.
+- [x] Replace CLI invocation, multi-pass ASCII `.msh` scanning, and `1e-6 mm` AABB volume-bounds guessing with direct Gmsh SDK `dimTag` entity provenance (fixing nested/identical-AABB Solids).
+- [x] Implement per-Solid fault isolation in `IndependentSolids` mode so individual Solid failures report exact `GeometryId` diagnostics without failing healthy Solids.
 
 ### 5. Face-Level Association & Boundary Physical Groups
 - [ ] Preserve source `Face` `GeometryId` associations on `Triangle3` surface and interface elements across Worker output, `MeshModel`, `meshbin`, and `.cceda` packages.

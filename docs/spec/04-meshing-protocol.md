@@ -157,22 +157,23 @@ to `input.brep`, MUST be finite, and MUST satisfy `min <= max` on every axis.
 The geometry adapter computes the bounds from BREP geometry without requiring
 or adding triangulation.
 
-For a multi-region snapshot, the bounds are reconciled against MSH 4.1
-`$Entities` volume bounds with an absolute per-coordinate tolerance of
-`1e-6 mm`. Every snapshot region MUST match exactly one tetrahedron-bearing
-volume, every such volume MUST match exactly one region, and every retained
-Triangle3 Surface MUST belong to exactly one matched volume boundary. Missing,
-extra, unmatched, or ambiguous entities fail topology preparation; they never
+For a multi-region snapshot, the isolated `cceda_gmsh_worker` links the Gmsh
+C/C++ SDK directly and imports `input.brep` via `gmsh::model::occ::importShapes`,
+binding each snapshot region's contiguous 1-based `brepSolidIndex` directly to
+its exact imported Gmsh `(3, volumeTag)` `dimTag` and querying boundary
+`(2, surfaceTag)` entities via `gmsh::model::getBoundary`. This eliminates
+intermediate ASCII `.msh` scanning and fragile `1e-6 mm` AABB volume-bounds
+matching so nested, concentric, or identical-AABB Solids resolve unambiguously.
+Missing, extra, or boundary-less entities fail topology preparation; they never
 produce a guessed mapping.
 
 For a single-region snapshot, the submitted region count itself proves that
-all retained volume and surface entities belong to that region, so no
-approximate bounds comparison is required. This preserves valid cases where
-Gmsh represents one submitted Solid with more than one volume entity.
+all imported volume and surface entities belong to that region. This preserves
+valid cases where Gmsh represents one submitted Solid with more than one volume
+entity.
 
-A Worker MUST NOT infer stable region identity from BREP import order or Gmsh
-tag order. It may use Gmsh tags internally but MUST convert output back to
-stable region and geometry IDs.
+A Worker MUST convert internal Gmsh entity tags back to stable region and
+geometry IDs before emitting neutral mesh and geometry-map results.
 
 ## 9. Stages and Progress
 

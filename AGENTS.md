@@ -18,8 +18,8 @@ CCEDA is a solver-neutral geometry and mesh preprocessor for Windows. Read docs/
 - Visual Studio 2022: D:/Visual Studio/2022/Community
 - Qt 6.8.3: E:/Qt/6.8.3/msvc2022_64
 - OCCT 8.0.0: D:/Projects/OpenCASCADE-8.0.0/install
-- Gmsh executable: D:/Projects/gmsh/install/bin/gmsh.exe
-- The local Gmsh build currently has ENABLE_BUILD_LIB=OFF; a linkable SDK is not available.
+- Gmsh SDK root: D:/Projects/gmsh/install (`ENABLE_BUILD_LIB=ON` and `ENABLE_BUILD_SHARED=ON`; linked strictly inside `cceda_gmsh_worker`).
+- Gmsh executable (used for exporter readback tests): D:/Projects/gmsh/install/bin/gmsh.exe
 
 ## Build And Verify
 
@@ -36,7 +36,7 @@ For source-level debugging with `.pdb` symbols (compatible with Release OCCT/Qt 
     & "$cmakeBin\cmake.exe" --build --preset relwithdebinfo
     & "$cmakeBin\ctest.exe" --preset relwithdebinfo
 
-Local dependency paths default to the paths above and can be overridden via environment variables (`CCEDA_QT_ROOT`, `OpenCASCADE_DIR` / `CCEDA_OCCT_ROOT`, `CCEDA_GMSH_EXECUTABLE`, `CCEDA_TEST_STEP_FILE`) or an untracked `CMakeUserPresets.json`.
+Local dependency paths default to the paths above and can be overridden via environment variables (`CCEDA_QT_ROOT`, `OpenCASCADE_DIR` / `CCEDA_OCCT_ROOT`, `CCEDA_GMSH_ROOT`, `CCEDA_GMSH_EXECUTABLE`, `CCEDA_TEST_STEP_FILE`) or an untracked `CMakeUserPresets.json`.
 
 Integration tests create job workspaces and temporary files. If a restricted
 sandbox prevents those writes, check the reported paths and permissions before

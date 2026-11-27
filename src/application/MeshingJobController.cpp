@@ -122,7 +122,8 @@ MeshingJobFailure makeFailure(
   QString stage,
   QString detail,
   bool retryable = false,
-  std::uint32_t attemptCount = 0)
+  std::uint32_t attemptCount = 0,
+  QStringList sourceGeometryIds = {})
 {
   return {
     kind,
@@ -133,6 +134,7 @@ MeshingJobFailure makeFailure(
     std::move(detail),
     retryable,
     attemptCount,
+    std::move(sourceGeometryIds),
   };
 }
 
@@ -463,13 +465,11 @@ ArtifactValidation validateArtifacts(
   }
 
   const QFileInfo manifestInfo(prepared.resultPath);
-  const QFileInfo meshInfo(prepared.meshPath);
   const QFileInfo meshBinaryInfo(prepared.meshBinaryPath);
   const QFileInfo qualityInfo(prepared.qualityPath);
   const QFileInfo mapResultInfo(prepared.geometryMapResultPath);
   if (!manifestInfo.isFile() || manifestInfo.isSymbolicLink()
     || manifestInfo.size() <= 0 || manifestInfo.size() > MaximumManifestBytes
-    || !meshInfo.isFile() || meshInfo.isSymbolicLink() || meshInfo.size() <= 0
     || !meshBinaryInfo.isFile() || meshBinaryInfo.isSymbolicLink()
     || meshBinaryInfo.size() <= 0
     || meshBinaryInfo.size() > MaximumNeutralMeshBytes
@@ -515,15 +515,14 @@ ArtifactValidation validateArtifacts(
   const QJsonObject statistics = root.value("statistics").toObject();
   if (!hasOnlyKeys(root, {
       "experimental", "format", "jobId", "sourceGeometryRevision",
-      "backendId", "backendVersion", "meshPath", "meshSha256",
+      "backendId", "backendVersion",
       "meshBinaryPath", "meshBinarySha256",
       "geometryMapResultPath", "geometryMapResultSha256",
       "qualityPath", "qualitySha256", "effectiveSettings",
       "effectiveResourceLimits", "statistics", "counts"})
     || !hasOnlyKeys(counts,
       {"nodes", "elements", "triangles", "tetrahedra"})
-    || !root.value("experimental").toBool(false)
-    || root.value("format").toString() != "gmsh-msh-4.1-intermediate"
+    || root.value("format").toString() != "gmsh-sdk-neutral-meshbin"
     || root.value("jobId").toString() != active.submission.jobId
     || root.value("sourceGeometryRevision").toInteger(-1)
       != static_cast<qint64>(active.sourceGeometryRevision)
@@ -535,10 +534,6 @@ ArtifactValidation validateArtifacts(
     || !resourceLimitsMatch(
       effectiveResourceLimits, worker.effectiveResourceLimits)
     || !statisticsMatch(statistics, worker)
-    || QDir::cleanPath(QDir(prepared.workspace).filePath(
-      root.value("meshPath").toString())) != QDir::cleanPath(prepared.meshPath)
-    || root.value("meshSha256").toString().compare(
-      worker.meshSha256, Qt::CaseInsensitive) != 0
     || QDir::cleanPath(QDir(prepared.workspace).filePath(
       root.value("meshBinaryPath").toString()))
       != QDir::cleanPath(prepared.meshBinaryPath)
@@ -562,33 +557,6 @@ ArtifactValidation validateArtifacts(
   {
     return invalidArtifact(
       "Worker result manifest does not match the submitted job or control result");
-  }
-
-  QFile meshFile(prepared.meshPath);
-  if (!meshFile.open(QIODevice::ReadOnly))
-  {
-    return invalidArtifact(
-      QString("Cannot read intermediate mesh: %1").arg(meshFile.errorString()));
-  }
-  QCryptographicHash hash(QCryptographicHash::Sha256);
-  while (!meshFile.atEnd())
-  {
-    const QByteArray chunk = meshFile.read(HashBufferBytes);
-    if (chunk.isEmpty() && meshFile.error() != QFileDevice::NoError)
-    {
-      return invalidArtifact(
-        QString("Cannot hash intermediate mesh: %1").arg(meshFile.errorString()));
-    }
-    hash.addData(QByteArrayView(chunk));
-  }
-  if (meshFile.size() != meshInfo.size())
-  {
-    return invalidArtifact("Intermediate mesh size changed during verification");
-  }
-  const QString actualHash = QString::fromLatin1(hash.result().toHex());
-  if (actualHash.compare(worker.meshSha256, Qt::CaseInsensitive) != 0)
-  {
-    return invalidArtifact("Intermediate mesh SHA-256 does not match the Worker result");
   }
 
   QFile meshBinaryFile(prepared.meshBinaryPath);
@@ -939,12 +907,10 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
   }
 
   const QFileInfo manifestInfo(prepared.resultPath);
-  const QFileInfo meshInfo(prepared.meshPath);
   const QFileInfo meshBinaryInfo(prepared.meshBinaryPath);
   const QFileInfo qualityInfo(prepared.qualityPath);
   if (!manifestInfo.isFile() || manifestInfo.isSymbolicLink()
     || manifestInfo.size() <= 0 || manifestInfo.size() > MaximumManifestBytes
-    || !meshInfo.isFile() || meshInfo.isSymbolicLink() || meshInfo.size() <= 0
     || !meshBinaryInfo.isFile() || meshBinaryInfo.isSymbolicLink()
     || meshBinaryInfo.size() <= 0
     || meshBinaryInfo.size() > MaximumNeutralMeshBytes
@@ -992,15 +958,14 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
   const QJsonObject statistics = root.value("statistics").toObject();
   if (!hasOnlyKeys(root, {
       "experimental", "jobKind", "format", "jobId", "sourceGeometryRevision",
-      "targetMeshRevision", "backendId", "backendVersion", "meshPath",
-      "meshSha256", "meshBinaryPath", "meshBinarySha256", "qualityPath",
+      "targetMeshRevision", "backendId", "backendVersion",
+      "meshBinaryPath", "meshBinarySha256", "qualityPath",
       "qualitySha256", "effectiveOptimization", "effectiveResourceLimits",
       "statistics", "counts"})
     || !hasOnlyKeys(counts,
       {"nodes", "elements", "triangles", "tetrahedra"})
-    || !root.value("experimental").toBool(false)
     || root.value("jobKind").toString() != "optimize"
-    || root.value("format").toString() != "gmsh-msh-4.1-intermediate"
+    || root.value("format").toString() != "gmsh-sdk-neutral-meshbin"
     || root.value("jobId").toString() != active.jobId()
     || root.value("sourceGeometryRevision").toInteger(-1)
       != static_cast<qint64>(active.sourceGeometryRevision)
@@ -1015,10 +980,6 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
     || !resourceLimitsMatch(
       effectiveResourceLimits, worker.effectiveResourceLimits)
     || !statisticsMatch(statistics, worker)
-    || QDir::cleanPath(QDir(prepared.workspace).filePath(
-      root.value("meshPath").toString())) != QDir::cleanPath(prepared.meshPath)
-    || root.value("meshSha256").toString().compare(
-      worker.meshSha256, Qt::CaseInsensitive) != 0
     || QDir::cleanPath(QDir(prepared.workspace).filePath(
       root.value("meshBinaryPath").toString()))
       != QDir::cleanPath(prepared.meshBinaryPath)
@@ -1037,33 +998,6 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
   {
     return invalidArtifact(
       "Worker optimization result manifest does not match the submitted job");
-  }
-
-  QFile meshFile(prepared.meshPath);
-  if (!meshFile.open(QIODevice::ReadOnly))
-  {
-    return invalidArtifact(
-      QString("Cannot read optimized intermediate mesh: %1")
-        .arg(meshFile.errorString()));
-  }
-  QCryptographicHash meshHash(QCryptographicHash::Sha256);
-  while (!meshFile.atEnd())
-  {
-    const QByteArray chunk = meshFile.read(HashBufferBytes);
-    if (chunk.isEmpty() && meshFile.error() != QFileDevice::NoError)
-    {
-      return invalidArtifact(
-        QString("Cannot hash optimized intermediate mesh: %1")
-          .arg(meshFile.errorString()));
-    }
-    meshHash.addData(QByteArrayView(chunk));
-  }
-  if (meshFile.size() != meshInfo.size()
-    || QString::fromLatin1(meshHash.result().toHex()).compare(
-      worker.meshSha256, Qt::CaseInsensitive) != 0)
-  {
-    return invalidArtifact(
-      "Optimized intermediate mesh SHA-256 does not match the Worker result");
   }
 
   QFile meshBinaryFile(prepared.meshBinaryPath);
@@ -1516,8 +1450,9 @@ private:
       && QDir::isAbsolutePath(configuration_.jobsRoot)
       && QDir::isAbsolutePath(configuration_.workerExecutable)
       && workerInfo.isFile()
-      && QDir::isAbsolutePath(configuration_.backendExecutable)
-      && backendInfo.isFile()
+      && (configuration_.backendExecutable.isEmpty()
+        || (QDir::isAbsolutePath(configuration_.backendExecutable)
+          && backendInfo.isFile()))
       && !configuration_.mainBuildId.isEmpty()
       && configuration_.maximumGeometryBytes > 0
       && QDir::isAbsolutePath(submission.geometrySnapshotBrep)
@@ -1545,8 +1480,9 @@ private:
       && QDir::isAbsolutePath(configuration_.jobsRoot)
       && QDir::isAbsolutePath(configuration_.workerExecutable)
       && workerInfo.isFile()
-      && QDir::isAbsolutePath(configuration_.backendExecutable)
-      && backendInfo.isFile()
+      && (configuration_.backendExecutable.isEmpty()
+        || (QDir::isAbsolutePath(configuration_.backendExecutable)
+          && backendInfo.isFile()))
       && !configuration_.mainBuildId.isEmpty();
   }
 
@@ -1824,7 +1760,8 @@ private:
       failure.stage,
       failure.detail,
       failure.retryable,
-      active_->attemptNumber));
+      active_->attemptNumber,
+      failure.sourceGeometryIds));
   }
 
   void workerCancelled(const meshing::GmshWorkerCancellation& cancellation)

@@ -9,6 +9,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <memory>
@@ -134,6 +135,7 @@ struct MeshingJobFailure
   QString detail;
   bool retryable = false;
   std::uint32_t attemptCount = 0;
+  QStringList sourceGeometryIds;
 };
 
 // Orchestrates one experimental executable-backed job and commits a verified

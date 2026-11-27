@@ -300,7 +300,6 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
         {"sha256", map.artifact->sha256}}},
     }},
     {"output", QJsonObject{
-      {"meshPath", "output/gmsh-intermediate.msh"},
       {"meshBinaryPath", "output/result.meshbin"},
       {"geometryMapResultPath", "output/geometry-map-result.json"},
       {"resultPath", "output/result.json"},
@@ -344,7 +343,7 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
       map.artifact->sha256,
       {},
       {},
-      root.filePath("output/gmsh-intermediate.msh"),
+      {},
       root.filePath("output/result.meshbin"),
       root.filePath("output/geometry-map-result.json"),
       root.filePath("output/quality.json"),
@@ -435,7 +434,6 @@ GmshJobWorkspaceResult prepareGmshOptimizeJobWorkspace(
       {"sha256", inputMesh.artifact->sha256},
     }},
     {"output", QJsonObject{
-      {"meshPath", "output/gmsh-intermediate.msh"},
       {"meshBinaryPath", "output/result.meshbin"},
       {"resultPath", "output/result.json"},
       {"qualityPath", "output/quality.json"},
@@ -474,7 +472,7 @@ GmshJobWorkspaceResult prepareGmshOptimizeJobWorkspace(
       {},
       inputMesh.artifact->path,
       inputMesh.artifact->sha256,
-      root.filePath("output/gmsh-intermediate.msh"),
+      {},
       root.filePath("output/result.meshbin"),
       {},
       root.filePath("output/quality.json"),

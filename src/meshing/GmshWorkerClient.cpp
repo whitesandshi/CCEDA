@@ -363,8 +363,9 @@ public:
       || !QFileInfo(QDir(request.workspace).filePath("request.json")).isFile()
       || !QDir::isAbsolutePath(request.workerExecutable)
       || !QFileInfo(request.workerExecutable).isFile()
-      || !QDir::isAbsolutePath(request.gmshExecutable)
-      || !QFileInfo(request.gmshExecutable).isFile())
+      || (!request.gmshExecutable.isEmpty()
+        && (!QDir::isAbsolutePath(request.gmshExecutable)
+          || !QFileInfo(request.gmshExecutable).isFile())))
     {
       return makeFailure(
         GmshWorkerFailureKind::InvalidRequest,
@@ -409,9 +410,12 @@ public:
       resourceDeadline_.start(static_cast<int>(
         request.resourceLimits.maximumElapsedMilliseconds));
     }
-    process_.start(request.workerExecutable,
-      {"--workspace", request.workspace, "--gmsh", request.gmshExecutable},
-      QIODevice::ReadWrite);
+    QStringList workerArguments{"--workspace", request.workspace};
+    if (!request.gmshExecutable.isEmpty())
+    {
+      workerArguments << "--gmsh" << request.gmshExecutable;
+    }
+    process_.start(request.workerExecutable, workerArguments, QIODevice::ReadWrite);
     return std::nullopt;
   }
 
@@ -706,6 +710,17 @@ private:
       failure.stage = payload.value("stage").toString();
       failure.detail = payload.value("detail").toString();
       failure.retryable = payload.value("retryable").toBool(false);
+      if (payload.value("sourceGeometryIds").isArray())
+      {
+        const QJsonArray ids = payload.value("sourceGeometryIds").toArray();
+        for (const QJsonValue& item : ids)
+        {
+          if (item.isString() && !item.toString().isEmpty())
+          {
+            failure.sourceGeometryIds.append(item.toString());
+          }
+        }
+      }
       if (failure.code.isEmpty() || failure.stage.isEmpty())
       {
         fail(protocolFailure("Worker error payload is invalid"));
@@ -768,7 +783,7 @@ private:
           != request_.sourceGeometryRevision
         || nodes <= 0 || triangles <= 0 || tetrahedra <= 0
         || !isRelativeWorkspacePath(resultPath)
-        || !isSha256(meshSha256)
+        || (payload.contains("meshSha256") && !isSha256(meshSha256))
         || !isSha256(meshBinarySha256)
         || !isSha256(qualitySha256)
         || (request_.jobKind == GmshWorkerJobKind::Generate && !effectiveSettings)
