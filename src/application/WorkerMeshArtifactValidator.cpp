@@ -93,11 +93,20 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
         "Neutral mesh region does not match the submitted Solid mapping");
     }
   }
+  std::vector<std::uint8_t> allowedNodeGeometry(mesh.geometryIds.size() + 1, 0);
+  allowedNodeGeometry[0] = 1;
+  for (std::size_t index = 0; index < mesh.geometryIds.size(); ++index)
+  {
+    if (expectedSolidGeometryIds.find(mesh.geometryIds[index])
+        != expectedSolidGeometryIds.end())
+    {
+      allowedNodeGeometry[index + 1] = 1;
+    }
+  }
   for (const domain::MeshNode& node : mesh.nodes)
   {
-    if (!node.geometryId.empty()
-      && expectedSolidGeometryIds.find(node.geometryId)
-        == expectedSolidGeometryIds.end())
+    if (static_cast<std::size_t>(node.geometryIdIndex) >= allowedNodeGeometry.size()
+      || allowedNodeGeometry[static_cast<std::size_t>(node.geometryIdIndex)] == 0)
     {
       return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
         "Neutral mesh node references geometry outside the mapped Solids");
@@ -107,7 +116,7 @@ WorkerMeshArtifactValidationResult validateWorkerMeshArtifact(
   {
     const auto expected = expectedRegions.find(element.regionId);
     if (expected == expectedRegions.end()
-      || element.geometryId != expected->second)
+      || mesh.elementGeometryId(element) != expected->second)
     {
       return fail(WorkerMeshArtifactValidationCode::MappingMismatch,
         "Neutral mesh element does not match its mapped Solid region");

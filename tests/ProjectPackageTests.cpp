@@ -115,11 +115,12 @@ cceda::domain::MeshModel workerMesh(cceda::domain::GeometryRevision revision,
   mesh.backendId = "gmsh";
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto solidIdx = mesh.internGeometryId(solid);
   mesh.nodes = {{1, 0, 0, 0}, {2, 1, 0, 0}, {3, 0, 1, 0}, {4, 0, 0, 1}};
   // Shared edge with the same direction exercises restoration of accepted warnings.
-  mesh.elements = {{101, MeshElementType::Triangle3, {1, 2, 3}, 10, solid},
-    {102, MeshElementType::Triangle3, {1, 2, 4}, 10, solid},
-    {103, MeshElementType::Tetrahedron4, {1, 2, 3, 4}, 10, solid}};
+  mesh.elements = {{101, MeshElementType::Triangle3, solidIdx, {1, 2, 3}, 10},
+    {102, MeshElementType::Triangle3, solidIdx, {1, 2, 4}, 10},
+    {103, MeshElementType::Tetrahedron4, solidIdx, {1, 2, 3, 4}, 10}};
   mesh.regions = {{10, {solid}}};
   return mesh;
 }
@@ -201,8 +202,12 @@ int main(int argc, char** argv)
       && project.geometry->document.solidCount == imported.geometry.document.solidCount,
       "XCAF preserves the source name and geometry counts");
     require(project.mesh->meshRevision == 2 && project.mesh->sourceGeometryRevision == 1
-      && project.quality->meshRevision == 2 && project.quality->issueElementDetails.count(101) == 1,
-      "accepted quality and issue detail use the restored committed revision");
+      && project.quality->meshRevision == 2 && project.quality->issueElementDetails.count(101) == 1
+      && project.quality->elementMetrics != nullptr
+      && project.quality->elementMetrics->meshRevision == 2
+      && project.quality->elementMetrics->triangles.size() == 2
+      && project.quality->elementMetrics->tetrahedra.size() == 1,
+      "accepted quality, issue detail, and cached element metrics use the restored committed revision");
     require(project.settings.resourceLimits.maximumElapsedMilliseconds == 125432
       && project.settings.generation.maximumSizeMm == settings.generation.maximumSizeMm
       && project.settings.mode == settings.mode, "settings round-trip exactly");

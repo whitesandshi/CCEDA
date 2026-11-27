@@ -23,7 +23,7 @@ namespace cceda::meshing
 {
 namespace
 {
-using ElementKey = std::pair<domain::MeshRegionId, std::string>;
+using ElementKey = std::pair<domain::MeshRegionId, std::string_view>;
 
 struct ElementGroup
 {
@@ -129,7 +129,7 @@ struct NodeClassification
   std::map<ElementKey, std::vector<const domain::MeshElement*>> volumes;
   for (const domain::MeshElement& element : mesh.elements)
   {
-    const ElementKey key{element.regionId, element.geometryId};
+    const ElementKey key{element.regionId, mesh.elementGeometryId(element)};
     if (element.type == domain::MeshElementType::Triangle3)
     {
       surfaces[key].push_back(&element);

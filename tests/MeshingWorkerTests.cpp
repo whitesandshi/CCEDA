@@ -382,7 +382,7 @@ bool multiRegionWorkerPublishesEverySolid(
         && std::all_of(decoded.mesh->elements.begin(), decoded.mesh->elements.end(),
             [&](const cceda::domain::MeshElement& element) {
                 return expectedSolids.value(element.regionId).toStdString()
-                    == element.geometryId;
+                    == decoded.mesh->elementGeometryId(element);
             });
 }
 
@@ -816,7 +816,7 @@ int main(int argc, char* argv[])
                 converted.mesh->elements.end(),
                 [&](const cceda::domain::MeshElement& element) {
                     return element.regionId == mappedRegionId
-                        && element.geometryId == mappedSolidId;
+                        && converted.mesh->elementGeometryId(element) == mappedSolidId;
                 }),
             "neutral elements are not associated with the mapped source Solid")) {
         return 1;

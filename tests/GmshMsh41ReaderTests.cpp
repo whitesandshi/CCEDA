@@ -153,11 +153,11 @@ int main()
       "point and line elements are excluded from the neutral mesh");
     expect(valid.mesh->elements.at(0).type == domain::MeshElementType::Triangle3,
       "MSH element type 2 becomes Triangle3");
-    expect(valid.mesh->elements.at(0).geometryId == "solid-A/face-20",
+    expect(valid.mesh->elementGeometryId(valid.mesh->elements.at(0)) == "solid-A/face-20",
       "surface elements receive the stable Face geometry ID");
     expect(valid.mesh->elements.at(1).type == domain::MeshElementType::Tetrahedron4,
       "MSH element type 4 becomes Tetrahedron4");
-    expect(valid.mesh->elements.at(1).geometryId == "solid-A",
+    expect(valid.mesh->elementGeometryId(valid.mesh->elements.at(1)) == "solid-A",
       "volume elements receive the stable Solid geometry ID");
     expect(domain::validateMeshModel(
         *valid.mesh, domain::MeshValidationMode::WorkerArtifact).valid(),

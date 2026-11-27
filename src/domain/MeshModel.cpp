@@ -1,6 +1,10 @@
 #include "MeshModel.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <unordered_set>
 
 namespace cceda::domain
@@ -16,6 +20,125 @@ void addIssue(
 {
   report.issues.push_back({code, nodeId, elementId, regionId});
 }
+
+class CompactIdSet
+{
+public:
+  template <typename Range, typename IdGetter>
+  void configure(const Range& range, IdGetter getId)
+  {
+    if (range.empty())
+    {
+      return;
+    }
+
+    std::uint64_t minId = (std::numeric_limits<std::uint64_t>::max)();
+    std::uint64_t maxId = 0;
+    std::size_t positiveCount = 0;
+    for (const auto& item : range)
+    {
+      const std::uint64_t id = getId(item);
+      if (id == 0)
+      {
+        continue;
+      }
+      if (id < minId)
+      {
+        minId = id;
+      }
+      if (id > maxId)
+      {
+        maxId = id;
+      }
+      ++positiveCount;
+    }
+    if (positiveCount == 0)
+    {
+      return;
+    }
+
+    const std::uint64_t diff = maxId - minId;
+    constexpr std::uint64_t HardMaxSpan = std::uint64_t{1} << 28; // 32 MiB max bitset
+    const std::uint64_t denseThreshold = (std::min)(
+      HardMaxSpan,
+      (std::max)(static_cast<std::uint64_t>(positiveCount) * 8ULL, std::uint64_t{65536}));
+    if (diff < denseThreshold)
+    {
+      useBitset_ = true;
+      minId_ = minId;
+      maxId_ = maxId;
+      const std::uint64_t span = diff + 1;
+      bits_.assign(static_cast<std::size_t>((span + 63ULL) / 64ULL), 0ULL);
+    }
+    else
+    {
+      useBitset_ = false;
+      fallback_.reserve(positiveCount);
+    }
+  }
+
+  bool insert(std::uint64_t id)
+  {
+    if (useBitset_)
+    {
+      const std::uint64_t offset = id - minId_;
+      const std::size_t word = static_cast<std::size_t>(offset >> 6);
+      const std::uint64_t mask = std::uint64_t{1} << (offset & 63ULL);
+      if ((bits_[word] & mask) != 0ULL)
+      {
+        return false;
+      }
+      bits_[word] |= mask;
+      return true;
+    }
+    return fallback_.insert(id).second;
+  }
+
+  [[nodiscard]] bool contains(std::uint64_t id) const noexcept
+  {
+    if (useBitset_)
+    {
+      if (id < minId_ || id > maxId_)
+      {
+        return false;
+      }
+      const std::uint64_t offset = id - minId_;
+      const std::size_t word = static_cast<std::size_t>(offset >> 6);
+      const std::uint64_t mask = std::uint64_t{1} << (offset & 63ULL);
+      return (bits_[word] & mask) != 0ULL;
+    }
+    return fallback_.find(id) != fallback_.end();
+  }
+
+private:
+  bool useBitset_ = false;
+  std::uint64_t minId_ = 0;
+  std::uint64_t maxId_ = 0;
+  std::vector<std::uint64_t> bits_;
+  std::unordered_set<std::uint64_t> fallback_;
+};
+} // namespace
+
+MeshGeometryIdIndex MeshModel::internGeometryId(std::string_view geometryId)
+{
+  if (geometryId.empty())
+  {
+    return NoMeshGeometryId;
+  }
+  for (std::size_t index = 0; index < geometryIds.size(); ++index)
+  {
+    if (geometryIds[index] == geometryId)
+    {
+      return static_cast<MeshGeometryIdIndex>(index + 1);
+    }
+  }
+  if (geometryIds.size() >= static_cast<std::size_t>(
+        (std::numeric_limits<MeshGeometryIdIndex>::max)()))
+  {
+    return NoMeshGeometryId;
+  }
+  geometryIds.emplace_back(geometryId);
+  return static_cast<MeshGeometryIdIndex>(geometryIds.size());
 }
 
 MeshValidationReport validateMeshModel(
@@ -52,8 +175,19 @@ MeshValidationReport validateMeshModel(
     addIssue(report, MeshValidationCode::ConformityMissing);
   }
 
-  std::unordered_set<MeshNodeId> nodeIds;
-  nodeIds.reserve(mesh.nodes.size());
+  std::vector<std::uint8_t> validGeometryIndex(mesh.geometryIds.size() + 1, 0);
+  for (std::size_t index = 0; index < mesh.geometryIds.size(); ++index)
+  {
+    validGeometryIndex[index + 1] = mesh.geometryIds[index].empty() ? 0 : 1;
+  }
+  const auto hasValidGeometryIndex = [&](MeshGeometryIdIndex index) noexcept {
+    return index != NoMeshGeometryId
+      && static_cast<std::size_t>(index) < validGeometryIndex.size()
+      && validGeometryIndex[static_cast<std::size_t>(index)] != 0;
+  };
+
+  CompactIdSet nodeIds;
+  nodeIds.configure(mesh.nodes, [](const MeshNode& node) noexcept { return node.id; });
   if (mesh.nodes.empty())
   {
     addIssue(report, MeshValidationCode::NodeSetEmpty);
@@ -64,7 +198,7 @@ MeshValidationReport validateMeshModel(
     {
       addIssue(report, MeshValidationCode::NodeIdInvalid, node.id);
     }
-    else if (!nodeIds.insert(node.id).second)
+    else if (!nodeIds.insert(node.id))
     {
       addIssue(report, MeshValidationCode::DuplicateNodeId, node.id);
     }
@@ -72,10 +206,15 @@ MeshValidationReport validateMeshModel(
     {
       addIssue(report, MeshValidationCode::NonFiniteNodeCoordinate, node.id);
     }
+    if (node.geometryIdIndex != NoMeshGeometryId
+      && !hasValidGeometryIndex(node.geometryIdIndex))
+    {
+      addIssue(report, MeshValidationCode::NodeGeometryAssociationInvalid, node.id);
+    }
   }
 
-  std::unordered_set<MeshRegionId> regionIds;
-  regionIds.reserve(mesh.regions.size());
+  CompactIdSet regionIds;
+  regionIds.configure(mesh.regions, [](const MeshRegion& region) noexcept { return region.id; });
   if (mesh.regions.empty())
   {
     addIssue(report, MeshValidationCode::RegionSetEmpty);
@@ -86,7 +225,7 @@ MeshValidationReport validateMeshModel(
     {
       addIssue(report, MeshValidationCode::RegionIdInvalid, 0, 0, region.id);
     }
-    else if (!regionIds.insert(region.id).second)
+    else if (!regionIds.insert(region.id))
     {
       addIssue(report, MeshValidationCode::DuplicateRegionId, 0, 0, region.id);
     }
@@ -106,8 +245,8 @@ MeshValidationReport validateMeshModel(
     }
   }
 
-  std::unordered_set<MeshElementId> elementIds;
-  elementIds.reserve(mesh.elements.size());
+  CompactIdSet elementIds;
+  elementIds.configure(mesh.elements, [](const MeshElement& element) noexcept { return element.id; });
   if (mesh.elements.empty())
   {
     addIssue(report, MeshValidationCode::ElementSetEmpty);
@@ -118,7 +257,7 @@ MeshValidationReport validateMeshModel(
     {
       addIssue(report, MeshValidationCode::ElementIdInvalid, 0, element.id);
     }
-    else if (!elementIds.insert(element.id).second)
+    else if (!elementIds.insert(element.id))
     {
       addIssue(report, MeshValidationCode::DuplicateElementId, 0, element.id);
     }
@@ -129,10 +268,10 @@ MeshValidationReport validateMeshModel(
       case MeshElementType::Triangle3:
         ++report.triangleCount;
         requiredNodeCount = 3;
-        if (element.nodeIds.at(3) != 0)
+        if (element.nodeIds[3] != 0)
         {
           addIssue(report, MeshValidationCode::TriangleFourthNodeNotZero,
-            element.nodeIds.at(3), element.id);
+            element.nodeIds[3], element.id);
         }
         break;
       case MeshElementType::Tetrahedron4:
@@ -145,27 +284,32 @@ MeshValidationReport validateMeshModel(
         break;
     }
 
-    std::unordered_set<MeshNodeId> elementNodeIds;
-    elementNodeIds.reserve(requiredNodeCount);
     for (std::size_t index = 0; index < requiredNodeCount; ++index)
     {
-      const MeshNodeId nodeId = element.nodeIds.at(index);
-      if (nodeId == 0 || nodeIds.find(nodeId) == nodeIds.end())
+      const MeshNodeId nodeId = element.nodeIds[index];
+      if (nodeId == 0 || !nodeIds.contains(nodeId))
       {
         addIssue(report, MeshValidationCode::ElementNodeMissing, nodeId, element.id);
       }
-      if (nodeId != 0 && !elementNodeIds.insert(nodeId).second)
+      if (nodeId != 0)
       {
-        addIssue(report, MeshValidationCode::ElementNodeRepeated, nodeId, element.id);
+        for (std::size_t previous = 0; previous < index; ++previous)
+        {
+          if (element.nodeIds[previous] == nodeId)
+          {
+            addIssue(report, MeshValidationCode::ElementNodeRepeated, nodeId, element.id);
+            break;
+          }
+        }
       }
     }
 
-    if (element.regionId == 0 || regionIds.find(element.regionId) == regionIds.end())
+    if (element.regionId == 0 || !regionIds.contains(element.regionId))
     {
       addIssue(report, MeshValidationCode::ElementRegionMissing,
         0, element.id, element.regionId);
     }
-    if (element.geometryId.empty())
+    if (!hasValidGeometryIndex(element.geometryIdIndex))
     {
       addIssue(report, MeshValidationCode::ElementGeometryAssociationMissing,
         0, element.id, element.regionId);

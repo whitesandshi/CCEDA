@@ -8,7 +8,8 @@ namespace cceda::application
 std::shared_ptr<AcceptedMeshQuality> makeAcceptedMeshQuality(
   meshing::MeshQualityJsonArtifact artifact,
   mesh_quality::MeshQualityIssueDetails issueElementDetails,
-  domain::MeshRevision committedMeshRevision)
+  domain::MeshRevision committedMeshRevision,
+  std::shared_ptr<const mesh_quality::MeshQualityReport> elementMetrics)
 {
   auto accepted = std::make_shared<AcceptedMeshQuality>();
   accepted->meshRevision = committedMeshRevision;
@@ -35,6 +36,7 @@ std::shared_ptr<AcceptedMeshQuality> makeAcceptedMeshQuality(
   };
   accepted->issues = std::move(artifact.issues);
   accepted->issueElementDetails = std::move(issueElementDetails);
+  accepted->elementMetrics = std::move(elementMetrics);
   return accepted;
 }
 }

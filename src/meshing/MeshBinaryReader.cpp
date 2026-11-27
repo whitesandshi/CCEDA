@@ -301,8 +301,7 @@ MeshBinaryReadResult readMeshBinaryImpl(
     return readFailure(MeshBinaryErrorCode::InvalidBlock,
       "Mesh binary association count does not match the header");
   }
-  std::vector<std::string> associations;
-  associations.reserve(static_cast<std::size_t>(associationCount));
+  mesh.geometryIds.reserve(static_cast<std::size_t>(associationCount));
   for (std::uint64_t index = 0; index < associationCount; ++index)
   {
     std::uint32_t length = 0;
@@ -311,12 +310,12 @@ MeshBinaryReadResult readMeshBinaryImpl(
       || length == 0 || length > limits.maximumStringBytes
       || !associationCursor.readString(length, value)
       || !isValidString(value, limits)
-      || (!associations.empty() && associations.back() >= value))
+      || (!mesh.geometryIds.empty() && mesh.geometryIds.back() >= value))
     {
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary association table is invalid or not canonical");
     }
-    associations.push_back(std::move(value));
+    mesh.geometryIds.push_back(std::move(value));
   }
   if (!associationCursor.atEnd())
   {
@@ -345,7 +344,7 @@ MeshBinaryReadResult readMeshBinaryImpl(
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary node record is truncated");
     }
-    mesh.nodes.push_back(std::move(node));
+    mesh.nodes.push_back(node);
   }
 
   if (const DirectoryEntry* nodeAssociations =
@@ -368,7 +367,7 @@ MeshBinaryReadResult readMeshBinaryImpl(
     nodePositions.reserve(mesh.nodes.size());
     for (std::size_t index = 0; index < mesh.nodes.size(); ++index)
     {
-      if (!nodePositions.emplace(mesh.nodes.at(index).id, index).second)
+      if (!nodePositions.emplace(mesh.nodes[index].id, index).second)
       {
         return readFailure(MeshBinaryErrorCode::InvalidBlock,
           "Node associations cannot target duplicate node IDs");
@@ -390,14 +389,14 @@ MeshBinaryReadResult readMeshBinaryImpl(
           "Mesh binary node-association record is invalid");
       }
       const auto position = nodePositions.find(nodeId);
-      const std::string* geometryId = associationAt(associations, associationIndex);
-      if (position == nodePositions.end() || geometryId == nullptr
+      if (position == nodePositions.end()
+        || associationAt(mesh.geometryIds, associationIndex) == nullptr
         || (hasPreviousPosition && position->second <= previousPosition))
       {
         return readFailure(MeshBinaryErrorCode::InvalidBlock,
           "Mesh binary node associations are missing, duplicate, or out of order");
       }
-      mesh.nodes.at(position->second).geometryId = *geometryId;
+      mesh.nodes[position->second].geometryIdIndex = associationIndex;
       previousPosition = position->second;
       hasPreviousPosition = true;
     }
@@ -428,9 +427,9 @@ MeshBinaryReadResult readMeshBinaryImpl(
     std::uint32_t associationIndex = 0;
     std::uint32_t reserved = 0;
     if (!triangleCursor.readU64(element.id)
-      || !triangleCursor.readU64(element.nodeIds.at(0))
-      || !triangleCursor.readU64(element.nodeIds.at(1))
-      || !triangleCursor.readU64(element.nodeIds.at(2))
+      || !triangleCursor.readU64(element.nodeIds[0])
+      || !triangleCursor.readU64(element.nodeIds[1])
+      || !triangleCursor.readU64(element.nodeIds[2])
       || !triangleCursor.readU64(element.regionId)
       || !triangleCursor.readU32(associationIndex)
       || !triangleCursor.readU32(reserved) || reserved != 0)
@@ -438,14 +437,13 @@ MeshBinaryReadResult readMeshBinaryImpl(
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary Triangle3 record is invalid");
     }
-    const std::string* geometryId = associationAt(associations, associationIndex);
-    if (geometryId == nullptr)
+    if (associationAt(mesh.geometryIds, associationIndex) == nullptr)
     {
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary Triangle3 association index is invalid");
     }
-    element.geometryId = *geometryId;
-    mesh.elements.push_back(std::move(element));
+    element.geometryIdIndex = associationIndex;
+    mesh.elements.push_back(element);
   }
 
   const DirectoryEntry& tetrahedronBlock =
@@ -465,10 +463,10 @@ MeshBinaryReadResult readMeshBinaryImpl(
     std::uint32_t associationIndex = 0;
     std::uint32_t reserved = 0;
     if (!tetrahedronCursor.readU64(element.id)
-      || !tetrahedronCursor.readU64(element.nodeIds.at(0))
-      || !tetrahedronCursor.readU64(element.nodeIds.at(1))
-      || !tetrahedronCursor.readU64(element.nodeIds.at(2))
-      || !tetrahedronCursor.readU64(element.nodeIds.at(3))
+      || !tetrahedronCursor.readU64(element.nodeIds[0])
+      || !tetrahedronCursor.readU64(element.nodeIds[1])
+      || !tetrahedronCursor.readU64(element.nodeIds[2])
+      || !tetrahedronCursor.readU64(element.nodeIds[3])
       || !tetrahedronCursor.readU64(element.regionId)
       || !tetrahedronCursor.readU32(associationIndex)
       || !tetrahedronCursor.readU32(reserved) || reserved != 0)
@@ -476,14 +474,13 @@ MeshBinaryReadResult readMeshBinaryImpl(
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary Tetrahedron4 record is invalid");
     }
-    const std::string* geometryId = associationAt(associations, associationIndex);
-    if (geometryId == nullptr)
+    if (associationAt(mesh.geometryIds, associationIndex) == nullptr)
     {
       return readFailure(MeshBinaryErrorCode::InvalidBlock,
         "Mesh binary Tetrahedron4 association index is invalid");
     }
-    element.geometryId = *geometryId;
-    mesh.elements.push_back(std::move(element));
+    element.geometryIdIndex = associationIndex;
+    mesh.elements.push_back(element);
   }
 
   Cursor regionCursor = blockCursor(bytes,
@@ -520,7 +517,7 @@ MeshBinaryReadResult readMeshBinaryImpl(
         return readFailure(MeshBinaryErrorCode::InvalidBlock,
           "Mesh binary region mapping is truncated");
       }
-      const std::string* geometryId = associationAt(associations, associationIndex);
+      const std::string* geometryId = associationAt(mesh.geometryIds, associationIndex);
       if (geometryId == nullptr)
       {
         return readFailure(MeshBinaryErrorCode::InvalidBlock,

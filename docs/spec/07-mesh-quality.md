@@ -173,9 +173,11 @@ The application MUST retain the bounded summaries and issue records only after
 that commit succeeds, replace the artifact `meshRevision=0` with the assigned
 positive mesh revision, and expose the result as an immutable inspection
 snapshot. The UI MUST clear that snapshot when a new geometry revision is
-accepted. Full per-element metric arrays, threshold profiles, and color maps
-are not part of this inspection snapshot contract. Section 10 extends the
-snapshot only with issue-bounded element details.
+accepted. Issue inspection and navigation remain direct-keyed through
+issue-bounded element details (Section 10); the snapshot MAY also retain an
+immutable revision-bound handle to the already evaluated per-element metrics so
+viewport quality coloring can re-classify bands without re-running full mesh
+quality evaluation on threshold or preset changes.
 
 ## 8. Acceptance
 
@@ -277,9 +279,11 @@ snapshot only with issue-bounded element details.
   `Good` and `false` as `Critical`.
 - Missing or non-finite metric values, and metrics without an explicit profile
   entry, classify as `Unavailable`.
-- The current OCCT adapter accepts a validated profile during background mesh
-  presentation preparation, groups Triangle3 elements by band, and displays
-  each non-empty band as a separate surface presentation.
+- The current OCCT adapter accepts a validated profile (and an optional
+  revision-matched cached quality report) during background mesh presentation
+  preparation, reuses the cached per-element metrics when revisions and element
+  IDs match, groups elements by band, and displays each non-empty band as a
+  separate presentation.
 
 The approved threshold presets are versioned policy inputs. Surface presets cover
 the dimensionless Triangle3 aspect ratio and angles, while volume presets cover

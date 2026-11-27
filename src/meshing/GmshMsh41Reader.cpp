@@ -468,9 +468,10 @@ private:
       }
 
       const auto mappingIterator = entityMappings_.find(entityKey(dimension, tag));
-      const std::string geometryId = mappingIterator == entityMappings_.end()
-        ? std::string{}
-        : mappingIterator->second->geometryId;
+      const domain::MeshGeometryIdIndex geometryIdIndex =
+        mappingIterator == entityMappings_.end()
+          ? domain::NoMeshGeometryId
+          : internGeometryId(mappingIterator->second->geometryId);
       const std::size_t expectedCoordinateFields =
         3 + (parametric == 1 ? static_cast<std::size_t>(dimension) : 0);
       for (const domain::MeshNodeId nodeId : blockNodeIds)
@@ -482,7 +483,7 @@ private:
         const auto coordinates = tokens(line);
         domain::MeshNode node;
         node.id = nodeId;
-        node.geometryId = geometryId;
+        node.geometryIdIndex = geometryIdIndex;
         if (coordinates.size() != expectedCoordinateFields
           || !parseNumber(coordinates.at(0), node.x)
           || !parseNumber(coordinates.at(1), node.y)
@@ -591,6 +592,7 @@ private:
 
       const bool retainBlock = isTriangle || isTetrahedron;
       const GmshEntityMapping* entityMapping = nullptr;
+      domain::MeshGeometryIdIndex blockGeometryIdIndex = domain::NoMeshGeometryId;
       if (retainBlock)
       {
         const auto mappingIterator =
@@ -601,6 +603,7 @@ private:
             "retained element block has no stable entity mapping");
         }
         entityMapping = mappingIterator->second;
+        blockGeometryIdIndex = internGeometryId(entityMapping->geometryId);
       }
 
       for (std::uint64_t index = 0; index < elementsInBlock; ++index)
@@ -654,9 +657,9 @@ private:
             ? domain::MeshElementType::Triangle3
             : domain::MeshElementType::Tetrahedron4;
           element.regionId = entityMapping->regionId;
-          element.geometryId = entityMapping->geometryId;
+          element.geometryIdIndex = blockGeometryIdIndex;
           element.nodeIds = elementNodeIds;
-          mesh_.elements.push_back(std::move(element));
+          mesh_.elements.push_back(element);
         }
       }
       actualCount += elementsInBlock;
@@ -760,11 +763,28 @@ private:
     return false;
   }
 
+  domain::MeshGeometryIdIndex internGeometryId(const std::string& geometryId)
+  {
+    if (geometryId.empty())
+    {
+      return domain::NoMeshGeometryId;
+    }
+    const auto found = geometryIdIndexes_.find(geometryId);
+    if (found != geometryIdIndexes_.end())
+    {
+      return found->second;
+    }
+    const domain::MeshGeometryIdIndex index = mesh_.internGeometryId(geometryId);
+    geometryIdIndexes_.emplace(geometryId, index);
+    return index;
+  }
+
   BoundedLineReader reader_;
   const GmshMeshMetadata& metadata_;
   const GmshMeshMapping& mapping_;
   const GmshMsh41ReadLimits& limits_;
   std::unordered_map<std::uint64_t, const GmshEntityMapping*> entityMappings_;
+  std::unordered_map<std::string, domain::MeshGeometryIdIndex> geometryIdIndexes_;
   std::unordered_set<domain::MeshNodeId> nodeIds_;
   domain::MeshModel mesh_;
   GmshMsh41ReadResult result_;

@@ -26,9 +26,10 @@ struct AcceptedMeshQualityBooleanSummary
   std::uint64_t failedElementCount = 0;
 };
 
-// A bounded, immutable view of the quality result accepted for one exact
-// committed mesh revision. Full per-element metric arrays remain
-// evaluator-local; only unique issue element details are retained.
+// An immutable view of the quality result accepted for one exact committed
+// mesh revision. Issue inspection uses direct-keyed issueElementDetails, while
+// elementMetrics caches the evaluated per-element metrics so viewport quality
+// coloring can re-classify bands without re-running full quality evaluation.
 struct AcceptedMeshQuality
 {
   domain::MeshRevision meshRevision = 0;
@@ -41,10 +42,12 @@ struct AcceptedMeshQuality
   AcceptedMeshQualityBooleanSummary booleanSummary;
   std::vector<mesh_quality::MeshQualityIssue> issues;
   mesh_quality::MeshQualityIssueDetails issueElementDetails;
+  std::shared_ptr<const mesh_quality::MeshQualityReport> elementMetrics;
 };
 
 [[nodiscard]] std::shared_ptr<AcceptedMeshQuality> makeAcceptedMeshQuality(
   meshing::MeshQualityJsonArtifact artifact,
   mesh_quality::MeshQualityIssueDetails issueElementDetails,
-  domain::MeshRevision committedMeshRevision);
+  domain::MeshRevision committedMeshRevision,
+  std::shared_ptr<const mesh_quality::MeshQualityReport> elementMetrics = {});
 }

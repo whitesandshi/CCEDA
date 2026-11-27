@@ -36,18 +36,19 @@ cceda::domain::MeshModel makeReferenceMesh()
   mesh.backendId = "test";
   mesh.backendVersion = "1";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto solid1 = mesh.internGeometryId("solid-1");
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, {}},
-    {2, 1.0, 0.0, 0.0, {}},
-    {3, 0.5, rootThree / 2.0, 0.0, {}},
-    {10, 0.0, 0.0, 0.0, {}},
-    {11, 1.0, 0.0, 0.0, {}},
-    {12, 0.5, rootThree / 2.0, 0.0, {}},
-    {13, 0.5, rootThree / 6.0, rootTwoThirds, {}},
+    {1, 0.0, 0.0, 0.0, NoMeshGeometryId},
+    {2, 1.0, 0.0, 0.0, NoMeshGeometryId},
+    {3, 0.5, rootThree / 2.0, 0.0, NoMeshGeometryId},
+    {10, 0.0, 0.0, 0.0, NoMeshGeometryId},
+    {11, 1.0, 0.0, 0.0, NoMeshGeometryId},
+    {12, 0.5, rootThree / 2.0, 0.0, NoMeshGeometryId},
+    {13, 0.5, rootThree / 6.0, rootTwoThirds, NoMeshGeometryId},
   };
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {1, 2, 3, 0}, 7, "solid-1"},
-    {201, MeshElementType::Tetrahedron4, {10, 11, 12, 13}, 7, "solid-1"},
+    {101, MeshElementType::Triangle3, solid1, {1, 2, 3, 0}, 7},
+    {201, MeshElementType::Tetrahedron4, solid1, {10, 11, 12, 13}, 7},
   };
   mesh.regions = {{7, {"solid-1"}}};
   return mesh;
@@ -141,9 +142,10 @@ void sharedTriangleOrientationIsDetected()
 {
   using namespace cceda;
   domain::MeshModel mesh = makeReferenceMesh();
-  mesh.nodes.push_back({4, 0.5, -1.0, 0.0, {}});
+  const auto solid1 = mesh.internGeometryId("solid-1");
+  mesh.nodes.push_back({4, 0.5, -1.0, 0.0, domain::NoMeshGeometryId});
   mesh.elements.insert(mesh.elements.begin() + 1,
-    {102, domain::MeshElementType::Triangle3, {2, 1, 4, 0}, 7, "solid-1"});
+    {102, domain::MeshElementType::Triangle3, solid1, {2, 1, 4, 0}, 7});
 
   const auto consistent = mesh_quality::evaluateMeshQuality(
     mesh, domain::MeshValidationMode::WorkerArtifact);
@@ -198,11 +200,12 @@ void nonManifoldSurfaceEdgesBlockCommit()
 {
   using namespace cceda;
   domain::MeshModel mesh = makeReferenceMesh();
-  mesh.nodes.push_back({4, 0.5, -1.0, 0.0, {}});
-  mesh.nodes.push_back({5, 0.5, 0.0, 1.0, {}});
+  const auto solid1 = mesh.internGeometryId("solid-1");
+  mesh.nodes.push_back({4, 0.5, -1.0, 0.0, domain::NoMeshGeometryId});
+  mesh.nodes.push_back({5, 0.5, 0.0, 1.0, domain::NoMeshGeometryId});
   mesh.elements.insert(mesh.elements.begin() + 1, {
-    {102, domain::MeshElementType::Triangle3, {2, 1, 4, 0}, 7, "solid-1"},
-    {103, domain::MeshElementType::Triangle3, {1, 2, 5, 0}, 7, "solid-1"},
+    {102, domain::MeshElementType::Triangle3, solid1, {2, 1, 4, 0}, 7},
+    {103, domain::MeshElementType::Triangle3, solid1, {1, 2, 5, 0}, 7},
   });
 
   const auto result = mesh_quality::evaluateMeshQuality(
@@ -229,13 +232,15 @@ void conformalJunctionRequiresProvenInterface()
   MeshModel mesh = makeReferenceMesh();
   mesh.conformity = MeshConformity::Conformal;
   mesh.regions.push_back({8, {"solid-2"}});
-  mesh.nodes.push_back({14, 0.5, 0.0, -1.0, {}});
+  const auto solid1 = mesh.internGeometryId("solid-1");
+  const auto solid2 = mesh.internGeometryId("solid-2");
+  mesh.nodes.push_back({14, 0.5, 0.0, -1.0, NoMeshGeometryId});
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {10, 11, 12, 0}, 7, "solid-1"},
-    {102, MeshElementType::Triangle3, {10, 11, 13, 0}, 7, "solid-1"},
-    {103, MeshElementType::Triangle3, {11, 10, 14, 0}, 8, "solid-2"},
-    {201, MeshElementType::Tetrahedron4, {10, 11, 12, 13}, 7, "solid-1"},
-    {202, MeshElementType::Tetrahedron4, {11, 10, 12, 14}, 8, "solid-2"},
+    {101, MeshElementType::Triangle3, solid1, {10, 11, 12, 0}, 7},
+    {102, MeshElementType::Triangle3, solid1, {10, 11, 13, 0}, 7},
+    {103, MeshElementType::Triangle3, solid2, {11, 10, 14, 0}, 8},
+    {201, MeshElementType::Tetrahedron4, solid1, {10, 11, 12, 13}, 7},
+    {202, MeshElementType::Tetrahedron4, solid2, {11, 10, 12, 14}, 8},
   };
   const auto evaluate = [&]() {
     return mesh_quality::evaluateMeshQuality(mesh, MeshValidationMode::WorkerArtifact);
@@ -254,7 +259,7 @@ void conformalJunctionRequiresProvenInterface()
   mesh.nodes.back().z = -1.0;
   std::swap(mesh.elements.back().nodeIds.at(0), mesh.elements.back().nodeIds.at(1));
   mesh.elements.push_back(
-    {104, MeshElementType::Triangle3, {11, 10, 12, 0}, 8, "solid-2"});
+    {104, MeshElementType::Triangle3, solid2, {11, 10, 12, 0}, 8});
   const auto duplicate = evaluate();
   expect(duplicate.report && !duplicate.report->validForCommit(),
     "duplicate interface triangles cannot exempt a non-manifold edge");
@@ -298,7 +303,7 @@ void invertedAndDegenerateElementsBlockCommit()
   }
 
   domain::MeshModel degenerate = makeReferenceMesh();
-  degenerate.nodes.at(2) = {3, 2.0, 0.0, 0.0, {}};
+  degenerate.nodes.at(2) = {3, 2.0, 0.0, 0.0, domain::NoMeshGeometryId};
   const auto degenerateResult = mesh_quality::evaluateMeshQuality(
     degenerate, domain::MeshValidationMode::WorkerArtifact);
   expect(degenerateResult.succeeded(), "zero-area triangle should evaluate");

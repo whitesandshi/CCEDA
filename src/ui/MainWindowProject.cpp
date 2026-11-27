@@ -300,6 +300,7 @@ void MainWindow::projectOpened()
 void MainWindow::displayProjectGeometry()
 {
   committedMeshSettings_.reset();
+  acceptedQuality_.reset();
   qualityPanel_->clearQuality();
   meshIssueElementIds_.clear();
   properties_->setRowCount(0);
@@ -344,6 +345,7 @@ void MainWindow::displayProjectGeometry()
 
 void MainWindow::displayAcceptedQuality(std::shared_ptr<const application::AcceptedMeshQuality> quality)
 {
+  acceptedQuality_ = quality;
   meshIssueElementIds_.clear();
   if (quality)
   {

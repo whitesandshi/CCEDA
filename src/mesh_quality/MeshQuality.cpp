@@ -697,13 +697,13 @@ std::optional<MeshQualityIssueDetails> buildMeshQualityIssueDetails(
     return details;
   }
 
-  const auto makeDetail = [](const domain::MeshElement& element) {
+  const auto makeDetail = [&mesh](const domain::MeshElement& element) {
     MeshQualityElementDetail detail;
     detail.elementId = element.id;
     detail.elementType = element.type;
     detail.nodeIds = element.nodeIds;
     detail.regionId = element.regionId;
-    detail.geometryId = element.geometryId;
+    detail.geometryId = std::string(mesh.elementGeometryId(element));
     return detail;
   };
 

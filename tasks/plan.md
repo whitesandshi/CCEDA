@@ -370,9 +370,9 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 40: `MeshModel` Memory Compaction And Quality/Validation Hot-Path Optimization
 
-- [ ] Replace per-node and per-element `std::string geometryId` fields in `domain::MeshModel` with compact interned string-table indices (`uint32_t` into a per-mesh `geometryIds` table) to eliminate millions of heap allocations on 3M–10M tetrahedron meshes; bump `meshbin` codec mapping cleanly while keeping domain dependency-free.
-- [ ] Eliminate per-element `std::unordered_set<MeshNodeId>` allocations inside `domain::validateMeshModel` (`src/domain/MeshModel.cpp`) in favor of inline 3/4-node comparisons and flat/dense ID indexing where applicable.
-- [ ] Reuse cached per-element metrics from `AcceptedMeshQuality` during viewport quality coloring (`OccMeshTriangulation` / `MainWindowMeshing`) instead of recomputing all triangle/tetrahedron metrics when thresholds or presets change.
+- [x] Replace per-node and per-element `std::string geometryId` fields in `domain::MeshModel` with compact interned string-table indices (`uint32_t` into a per-mesh `geometryIds` table) to eliminate millions of heap allocations on 3M–10M tetrahedron meshes; bump `meshbin` codec mapping cleanly while keeping domain dependency-free.
+- [x] Eliminate per-element `std::unordered_set<MeshNodeId>` allocations inside `domain::validateMeshModel` (`src/domain/MeshModel.cpp`) in favor of inline 3/4-node comparisons and flat/dense ID indexing where applicable.
+- [x] Reuse cached per-element metrics from `AcceptedMeshQuality` during viewport quality coloring (`OccMeshTriangulation` / `MainWindowMeshing`) instead of recomputing all triangle/tetrahedron metrics when thresholds or presets change.
 
 ### Phase 41: Large-Assembly CAD Import, Lazy Model Tree, And Pairwise Validation Scaling
 

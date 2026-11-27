@@ -215,11 +215,13 @@ PreparedMeshPresentationPtr OccViewportController::prepareMeshPresentation(
   if (coloring)
   {
     volumeColoring = isVolumeQualityMetric(coloring->metric);
+    const mesh_quality::MeshQualityReport* cachedReport =
+      coloring->cachedReport.get();
     qualityTriangulations = volumeColoring
       ? buildOccQualityVolumeTriangulations(
-          mesh, coloring->metric, coloring->profile)
+          mesh, coloring->metric, coloring->profile, cachedReport)
       : buildOccQualitySurfaceTriangulations(
-          mesh, coloring->metric, coloring->profile);
+          mesh, coloring->metric, coloring->profile, cachedReport);
   }
 
   return std::make_shared<OccPreparedMeshPresentation>(

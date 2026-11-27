@@ -178,7 +178,7 @@ writes a file.
 - quality summaries and issue-element indexes.
 - conformal/non-conformal status.
 
-`MeshNode` contains ID, 3D coordinates, and optional geometry association. `MeshElement` contains ID, type, ordered node IDs, region ID, and geometry association. New element types require new enum values and a format version extension.
+`MeshNode` contains ID, 3D coordinates, and an optional 1-based interned geometry-ID table index (`0` means unassociated). `MeshElement` contains ID, type, 1-based interned geometry-ID table index into `MeshModel::geometryIds`, ordered node IDs, and region ID. Storing geometry IDs in a per-mesh string table avoids per-node and per-element heap allocations at million-element scale. New element types require new enum values and a format version extension.
 
 Export starts from a revision-bound read-only snapshot of the current neutral
 mesh. Snapshot capture succeeds only while the mesh is `Ready`, has a positive

@@ -37,14 +37,14 @@ cceda::domain::MeshModel makeWorkerMesh(
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, "solid-1/vertex-1"},
-    {2, 1.0, 0.0, 0.0, "solid-1/vertex-2"},
-    {3, 0.0, 1.0, 0.0, "solid-1/vertex-3"},
-    {4, 0.0, 0.0, 1.0, "solid-1/vertex-4"},
+    {1, 0.0, 0.0, 0.0, mesh.internGeometryId("solid-1/vertex-1")},
+    {2, 1.0, 0.0, 0.0, mesh.internGeometryId("solid-1/vertex-2")},
+    {3, 0.0, 1.0, 0.0, mesh.internGeometryId("solid-1/vertex-3")},
+    {4, 0.0, 0.0, 1.0, mesh.internGeometryId("solid-1/vertex-4")},
   };
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {1, 2, 3, 0}, 10, "solid-1/face-1"},
-    {102, MeshElementType::Tetrahedron4, {1, 2, 3, 4}, 10, "solid-1"},
+    {101, MeshElementType::Triangle3, mesh.internGeometryId("solid-1/face-1"), {1, 2, 3, 0}, 10},
+    {102, MeshElementType::Tetrahedron4, mesh.internGeometryId("solid-1"), {1, 2, 3, 4}, 10},
   };
   mesh.regions = {{10, {"solid-1"}}};
   return mesh;

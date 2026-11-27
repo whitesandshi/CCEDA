@@ -192,11 +192,12 @@ bool validMapping(const domain::MeshModel& mesh, const domain::GeometryDocument&
   }
   for (const auto& node : mesh.nodes)
   {
-    if (!node.geometryId.empty() && !mappedSolids.count(node.geometryId)) { return false; }
+    const std::string_view nodeGeometryId = mesh.nodeGeometryId(node);
+    if (!nodeGeometryId.empty() && !mappedSolids.count(nodeGeometryId)) { return false; }
   }
-  return std::all_of(mesh.elements.begin(), mesh.elements.end(), [&regions](const auto& element) {
+  return std::all_of(mesh.elements.begin(), mesh.elements.end(), [&mesh, &regions](const auto& element) {
     const auto region = regions.find(element.regionId);
-    return region != regions.end() && region->second.count(element.geometryId) != 0;
+    return region != regions.end() && region->second.count(mesh.elementGeometryId(element)) != 0;
   });
 }
 
@@ -259,7 +260,7 @@ std::shared_ptr<const application::AcceptedMeshQuality> loadQuality(
 {
   const auto bytes = loadBytes(archive, QualityPath, meshing::DefaultMeshQualityJsonMaximumBytes);
   if (!bytes) { return {}; }
-  const auto verified = readProjectMeshQuality(*bytes, mesh);
+  auto verified = readProjectMeshQuality(*bytes, mesh);
   if (!verified.succeeded()) { return {}; }
   auto details = mesh_quality::buildMeshQualityIssueDetails(mesh, *verified.report);
   QBuffer device;
@@ -267,8 +268,10 @@ std::shared_ptr<const application::AcceptedMeshQuality> loadQuality(
   device.open(QIODevice::ReadOnly);
   auto decoded = meshing::readCommittedMeshQualityJson(device);
   if (!decoded.succeeded() || !details) { return {}; }
+  auto elementMetrics = std::make_shared<const mesh_quality::MeshQualityReport>(
+    std::move(*verified.report));
   return application::makeAcceptedMeshQuality(std::move(*decoded.artifact),
-    std::move(*details), mesh.meshRevision);
+    std::move(*details), mesh.meshRevision, std::move(elementMetrics));
 }
 
 std::optional<std::uint64_t> jsonRevision(const QJsonValue& value)

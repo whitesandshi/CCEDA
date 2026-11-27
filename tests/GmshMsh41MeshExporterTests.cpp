@@ -38,26 +38,26 @@ cceda::domain::MeshModel makeCommittedMesh()
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, "solid-a/vertex-1"},
-    {2, 1.0, 0.0, 0.0, "solid-a/vertex-2"},
-    {3, 0.0, 1.0, 0.0, "solid-a/vertex-3"},
-    {4, 0.0, 0.0, 1.0, "solid-a/vertex-4"},
-    {11, 2.0, 0.0, 0.0, "solid-b/vertex-1"},
-    {12, 3.0, 0.0, 0.0, "solid-b/vertex-2"},
-    {13, 2.0, 1.0, 0.0, "solid-b/vertex-3"},
-    {14, 2.0, 0.0, 1.0, "solid-b/vertex-4"},
+    {1, 0.0, 0.0, 0.0, mesh.internGeometryId("solid-a/vertex-1")},
+    {2, 1.0, 0.0, 0.0, mesh.internGeometryId("solid-a/vertex-2")},
+    {3, 0.0, 1.0, 0.0, mesh.internGeometryId("solid-a/vertex-3")},
+    {4, 0.0, 0.0, 1.0, mesh.internGeometryId("solid-a/vertex-4")},
+    {11, 2.0, 0.0, 0.0, mesh.internGeometryId("solid-b/vertex-1")},
+    {12, 3.0, 0.0, 0.0, mesh.internGeometryId("solid-b/vertex-2")},
+    {13, 2.0, 1.0, 0.0, mesh.internGeometryId("solid-b/vertex-3")},
+    {14, 2.0, 0.0, 1.0, mesh.internGeometryId("solid-b/vertex-4")},
   };
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {1, 3, 2, 0}, 10, "solid-a/face-1"},
-    {102, MeshElementType::Triangle3, {1, 2, 4, 0}, 10, "solid-a/face-2"},
-    {103, MeshElementType::Triangle3, {2, 3, 4, 0}, 10, "solid-a/face-3"},
-    {104, MeshElementType::Triangle3, {3, 1, 4, 0}, 10, "solid-a/face-4"},
-    {105, MeshElementType::Tetrahedron4, {1, 2, 3, 4}, 10, "solid-a"},
-    {201, MeshElementType::Triangle3, {11, 13, 12, 0}, 20, "solid-b/face-1"},
-    {202, MeshElementType::Triangle3, {11, 12, 14, 0}, 20, "solid-b/face-2"},
-    {203, MeshElementType::Triangle3, {12, 13, 14, 0}, 20, "solid-b/face-3"},
-    {204, MeshElementType::Triangle3, {13, 11, 14, 0}, 20, "solid-b/face-4"},
-    {205, MeshElementType::Tetrahedron4, {11, 12, 13, 14}, 20, "solid-b"},
+    {101, MeshElementType::Triangle3, mesh.internGeometryId("solid-a/face-1"), {1, 3, 2, 0}, 10},
+    {102, MeshElementType::Triangle3, mesh.internGeometryId("solid-a/face-2"), {1, 2, 4, 0}, 10},
+    {103, MeshElementType::Triangle3, mesh.internGeometryId("solid-a/face-3"), {2, 3, 4, 0}, 10},
+    {104, MeshElementType::Triangle3, mesh.internGeometryId("solid-a/face-4"), {3, 1, 4, 0}, 10},
+    {105, MeshElementType::Tetrahedron4, mesh.internGeometryId("solid-a"), {1, 2, 3, 4}, 10},
+    {201, MeshElementType::Triangle3, mesh.internGeometryId("solid-b/face-1"), {11, 13, 12, 0}, 20},
+    {202, MeshElementType::Triangle3, mesh.internGeometryId("solid-b/face-2"), {11, 12, 14, 0}, 20},
+    {203, MeshElementType::Triangle3, mesh.internGeometryId("solid-b/face-3"), {12, 13, 14, 0}, 20},
+    {204, MeshElementType::Triangle3, mesh.internGeometryId("solid-b/face-4"), {13, 11, 14, 0}, 20},
+    {205, MeshElementType::Tetrahedron4, mesh.internGeometryId("solid-b"), {11, 12, 13, 14}, 20},
   };
   mesh.regions = {{10, {"solid-a"}}, {20, {"solid-b"}}};
   return mesh;

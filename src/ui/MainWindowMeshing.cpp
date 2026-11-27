@@ -371,7 +371,13 @@ void MainWindow::prepareCurrentMeshPresentation()
   }
 
   const std::shared_ptr<const domain::MeshModel> mesh = projectState_.currentMeshHandle();
-  const auto coloring = qualityPanel_->coloringRequest();
+  auto coloring = qualityPanel_->coloringRequest();
+  if (coloring && mesh && acceptedQuality_ && acceptedQuality_->elementMetrics
+    && acceptedQuality_->meshRevision == mesh->meshRevision
+    && acceptedQuality_->sourceGeometryRevision == mesh->sourceGeometryRevision)
+  {
+    coloring->cachedReport = acceptedQuality_->elementMetrics;
+  }
   qualityPanel_->setColoringAvailable(false);
   qualityPanel_->setIssueOnlyDisplayAvailable(false);
   viewportController_->clearMeshPresentation();

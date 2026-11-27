@@ -45,15 +45,20 @@ cceda::domain::MeshModel makeCommittedMesh()
   mesh.backendId = "gmsh";
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto v1 = mesh.internGeometryId("solid-1/vertex-1");
+  const auto v2 = mesh.internGeometryId("solid-1/vertex-2");
+  const auto v3 = mesh.internGeometryId("solid-1/vertex-3");
+  const auto f1 = mesh.internGeometryId("solid-1/face-1");
+  const auto s1 = mesh.internGeometryId("solid-1");
   mesh.nodes = {
-    {10, 1.0, 0.0, 0.0, "solid-1/vertex-1"},
-    {42, 0.0, 0.0, 0.0, "solid-1/vertex-2"},
-    {900, 0.0, 1.0, 0.0, "solid-1/vertex-3"},
-    {901, 0.0, 0.0, 1.0, {}},
+    {10, 1.0, 0.0, 0.0, v1},
+    {42, 0.0, 0.0, 0.0, v2},
+    {900, 0.0, 1.0, 0.0, v3},
+    {901, 0.0, 0.0, 1.0, NoMeshGeometryId},
   };
   mesh.elements = {
-    {1001, MeshElementType::Triangle3, {42, 900, 10, 0}, 11, "solid-1/face-1"},
-    {1002, MeshElementType::Tetrahedron4, {10, 42, 900, 901}, 11, "solid-1"},
+    {1001, MeshElementType::Triangle3, f1, {42, 900, 10, 0}, 11},
+    {1002, MeshElementType::Tetrahedron4, s1, {10, 42, 900, 901}, 11},
   };
   mesh.regions = {
     {11, {"solid-1"}},
@@ -210,6 +215,55 @@ int main()
   expect(!signedVolumeColored.at(static_cast<std::size_t>(
       cceda::mesh_quality::MeshQualityBand::Good)).IsNull(),
     "signed-volume positive-required metric classifies valid tetrahedra without explicit boundaries");
+
+  // Verify cached MeshQualityReport reuse without re-running evaluateMeshQuality.
+  const auto evaluated = cceda::mesh_quality::evaluateMeshQuality(
+    positiveMesh, cceda::domain::MeshValidationMode::CommittedMesh);
+  expect(evaluated.succeeded() && evaluated.report.has_value(),
+    "positive test mesh evaluates for cached-report tests");
+  if (evaluated.report)
+  {
+    auto overridden = std::make_shared<cceda::mesh_quality::MeshQualityReport>(
+      *evaluated.report);
+    overridden->triangles.at(0).minimumAngleDegrees = 5.0; // Below critical (10.0)
+    overridden->tetrahedra.at(0).scaledJacobian = 0.05;    // Below critical (0.1)
+
+    const auto cachedSurface = cceda::visualization::buildOccQualitySurfaceTriangulations(
+      positiveMesh,
+      cceda::mesh_quality::MeshQualityMetric::TriangleMinimumAngle,
+      coloringProfile,
+      overridden.get());
+    expect(!cachedSurface.at(static_cast<std::size_t>(
+        cceda::mesh_quality::MeshQualityBand::Critical)).IsNull()
+        && cachedSurface.at(static_cast<std::size_t>(
+          cceda::mesh_quality::MeshQualityBand::Good)).IsNull(),
+      "surface quality coloring reuses cached per-element metrics when revisions and elements match");
+
+    const auto cachedVolume = cceda::visualization::buildOccQualityVolumeTriangulations(
+      positiveMesh,
+      cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian,
+      volumeProfile,
+      overridden.get());
+    expect(!cachedVolume.at(static_cast<std::size_t>(
+        cceda::mesh_quality::MeshQualityBand::Critical)).IsNull()
+        && cachedVolume.at(static_cast<std::size_t>(
+          cceda::mesh_quality::MeshQualityBand::Good)).IsNull(),
+      "volume quality coloring reuses cached per-element metrics when revisions and elements match");
+
+    cceda::mesh_quality::MeshQualityReport staleReport = *overridden;
+    staleReport.meshRevision = positiveMesh.meshRevision + 1;
+    const auto staleFallbackSurface =
+      cceda::visualization::buildOccQualitySurfaceTriangulations(
+        positiveMesh,
+        cceda::mesh_quality::MeshQualityMetric::TriangleMinimumAngle,
+        coloringProfile,
+        &staleReport);
+    expect(!staleFallbackSurface.at(static_cast<std::size_t>(
+        cceda::mesh_quality::MeshQualityBand::Good)).IsNull()
+        && staleFallbackSurface.at(static_cast<std::size_t>(
+          cceda::mesh_quality::MeshQualityBand::Critical)).IsNull(),
+      "a cached report from another mesh revision is rejected and re-evaluated");
+  }
 
   const auto repository = std::make_shared<cceda::geometry::OccGeometryRepository>();
   cceda::visualization::OccViewportController controller(repository);

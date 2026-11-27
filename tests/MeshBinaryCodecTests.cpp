@@ -175,17 +175,19 @@ cceda::domain::MeshModel makeWorkerMesh()
   mesh.backendId = "gmsh";
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto v1 = mesh.internGeometryId("solid-1/vertex-1");
+  const auto v3 = mesh.internGeometryId("solid-1/vertex-3");
+  const auto f1 = mesh.internGeometryId("solid-1/face-1");
+  const auto s1 = mesh.internGeometryId("solid-1");
   mesh.nodes = {
-    {11, 0.0, 0.0, 0.0, "solid-1/vertex-1"},
-    {12, 1.0, 0.0, 0.0, ""},
-    {13, 0.0, 1.0, 0.0, "solid-1/vertex-3"},
-    {14, 0.0, 0.0, 1.0, ""},
+    {11, 0.0, 0.0, 0.0, v1},
+    {12, 1.0, 0.0, 0.0, NoMeshGeometryId},
+    {13, 0.0, 1.0, 0.0, v3},
+    {14, 0.0, 0.0, 1.0, NoMeshGeometryId},
   };
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {11, 12, 13, 0},
-      7, "solid-1/face-1"},
-    {102, MeshElementType::Tetrahedron4, {11, 12, 13, 14},
-      7, "solid-1"},
+    {101, MeshElementType::Triangle3, f1, {11, 12, 13, 0}, 7},
+    {102, MeshElementType::Tetrahedron4, s1, {11, 12, 13, 14}, 7},
   };
   mesh.regions = {
     {7, {"solid-1", "fragment-1"}},
@@ -214,7 +216,7 @@ bool sameMesh(
     const auto& a = left.nodes.at(index);
     const auto& b = right.nodes.at(index);
     if (a.id != b.id || a.x != b.x || a.y != b.y || a.z != b.z
-      || a.geometryId != b.geometryId)
+      || left.nodeGeometryId(a) != right.nodeGeometryId(b))
     {
       return false;
     }
@@ -224,7 +226,8 @@ bool sameMesh(
     const auto& a = left.elements.at(index);
     const auto& b = right.elements.at(index);
     if (a.id != b.id || a.type != b.type || a.nodeIds != b.nodeIds
-      || a.regionId != b.regionId || a.geometryId != b.geometryId)
+      || a.regionId != b.regionId
+      || left.elementGeometryId(a) != right.elementGeometryId(b))
     {
       return false;
     }
@@ -265,6 +268,13 @@ int main()
       workerMesh, domain::MeshValidationMode::WorkerArtifact);
     expect(encodedAgain.bytes == encoded.bytes,
       "encoding the same mesh produces deterministic bytes");
+
+    domain::MeshModel withUnusedInterned = workerMesh;
+    (void)withUnusedInterned.internGeometryId("unused-geometry-id");
+    const auto encodedWithUnused = meshing::writeMeshBinary(
+      withUnusedInterned, domain::MeshValidationMode::WorkerArtifact);
+    expect(encodedWithUnused.succeeded() && encodedWithUnused.bytes == encoded.bytes,
+      "unreferenced interned geometry IDs are omitted so binary output stays canonical");
 
     auto unsupportedVersion = encoded.bytes;
     unsupportedVersion.at(8) = 1;

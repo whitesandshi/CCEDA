@@ -194,6 +194,7 @@ private:
   std::optional<persistence::StoredMeshSettings> committedMeshSettings_;
   domain::MeshTaskHistory meshTaskHistory_;
   QString lastMeshingStage_;
+  std::shared_ptr<const application::AcceptedMeshQuality> acceptedQuality_;
   std::vector<domain::MeshElementId> meshIssueElementIds_;
   bool meshingActive_ = false;
   bool meshPresentationPending_ = false;

@@ -50,6 +50,22 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
       "Mesh metadata is empty, oversized, or not canonical UTF-8");
   }
 
+  std::vector<std::uint8_t> usedGeometryIndices(mesh.geometryIds.size() + 1, 0);
+  for (const domain::MeshNode& node : mesh.nodes)
+  {
+    if (node.geometryIdIndex != domain::NoMeshGeometryId)
+    {
+      usedGeometryIndices[static_cast<std::size_t>(node.geometryIdIndex)] = 1;
+    }
+  }
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.geometryIdIndex != domain::NoMeshGeometryId)
+    {
+      usedGeometryIndices[static_cast<std::size_t>(element.geometryIdIndex)] = 1;
+    }
+  }
+
   std::set<std::string> associationSet;
   const auto addAssociation = [&](const std::string& geometryId) -> bool {
     if (geometryId.empty())
@@ -64,20 +80,13 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
     return associationSet.size() <= limits.maximumAssociations
       && associationSet.size() <= std::numeric_limits<std::uint32_t>::max();
   };
-  for (const domain::MeshNode& node : mesh.nodes)
+  for (std::size_t index = 1; index <= mesh.geometryIds.size(); ++index)
   {
-    if (!addAssociation(node.geometryId))
+    if (usedGeometryIndices[index] != 0
+      && !addAssociation(mesh.geometryIds[index - 1]))
     {
       return writeFailure(MeshBinaryErrorCode::ResourceLimitExceeded,
-        "Node geometry associations exceed a string or count budget");
-    }
-  }
-  for (const domain::MeshElement& element : mesh.elements)
-  {
-    if (!addAssociation(element.geometryId))
-    {
-      return writeFailure(MeshBinaryErrorCode::ResourceLimitExceeded,
-        "Element geometry associations exceed a string or count budget");
+        "Geometry associations exceed a string or count budget");
     }
   }
   for (const domain::MeshRegion& region : mesh.regions)
@@ -98,6 +107,15 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
   for (const std::string& geometryId : associationSet)
   {
     associationIndexes.emplace(geometryId, nextAssociationIndex++);
+  }
+  std::vector<std::uint32_t> geometryIndexToAssociation(mesh.geometryIds.size() + 1, 0);
+  for (std::size_t index = 1; index <= mesh.geometryIds.size(); ++index)
+  {
+    if (usedGeometryIndices[index] != 0)
+    {
+      geometryIndexToAssociation[index] =
+        associationIndexes.at(mesh.geometryIds[index - 1]);
+    }
   }
 
   std::vector<Block> blocks;
@@ -140,18 +158,29 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
 
   const auto mappedNodeCount = static_cast<std::uint64_t>(std::count_if(
     mesh.nodes.begin(), mesh.nodes.end(), [](const domain::MeshNode& node) {
-      return !node.geometryId.empty();
+      return node.geometryIdIndex != domain::NoMeshGeometryId;
     }));
   if (mappedNodeCount > 0)
   {
     Block nodeAssociations{BlockType::NodeAssociations, false, {}};
+    std::uint64_t nodeAssocRecordBytes = 0;
+    std::uint64_t nodeAssocBytes = 0;
+    if (!checkedMultiply(mappedNodeCount, 16, nodeAssocRecordBytes)
+      || !checkedAdd(8, nodeAssocRecordBytes, nodeAssocBytes)
+      || nodeAssocBytes > limits.maximumFileBytes)
+    {
+      return writeFailure(MeshBinaryErrorCode::ResourceLimitExceeded,
+        "Node-association block exceeds the file budget");
+    }
+    nodeAssociations.data.reserve(static_cast<std::size_t>(nodeAssocBytes));
     appendU64(nodeAssociations.data, mappedNodeCount);
     for (const domain::MeshNode& node : mesh.nodes)
     {
-      if (!node.geometryId.empty())
+      if (node.geometryIdIndex != domain::NoMeshGeometryId)
       {
         appendU64(nodeAssociations.data, node.id);
-        appendU32(nodeAssociations.data, associationIndexes.at(node.geometryId));
+        appendU32(nodeAssociations.data,
+          geometryIndexToAssociation[static_cast<std::size_t>(node.geometryIdIndex)]);
         appendU32(nodeAssociations.data, 0);
       }
     }
@@ -160,6 +189,18 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
 
   Block triangles{BlockType::Triangles, true, {}};
   Block tetrahedra{BlockType::Tetrahedra, true, {}};
+  std::uint64_t triangleBytes = 0;
+  std::uint64_t tetrahedronBytes = 0;
+  if (!checkedMultiply(triangleCount, 48, triangleBytes)
+    || !checkedMultiply(tetrahedronCount, 56, tetrahedronBytes)
+    || triangleBytes > limits.maximumFileBytes
+    || tetrahedronBytes > limits.maximumFileBytes)
+  {
+    return writeFailure(MeshBinaryErrorCode::ResourceLimitExceeded,
+      "Element blocks exceed the file budget");
+  }
+  triangles.data.reserve(static_cast<std::size_t>(triangleBytes));
+  tetrahedra.data.reserve(static_cast<std::size_t>(tetrahedronBytes));
   for (const domain::MeshElement& element : mesh.elements)
   {
     std::vector<std::uint8_t>& data = element.type == domain::MeshElementType::Triangle3
@@ -169,10 +210,11 @@ MeshBinaryWriteResult writeMeshBinaryImpl(
       ? 3 : 4;
     for (std::size_t index = 0; index < nodeCount; ++index)
     {
-      appendU64(data, element.nodeIds.at(index));
+      appendU64(data, element.nodeIds[index]);
     }
     appendU64(data, element.regionId);
-    appendU32(data, associationIndexes.at(element.geometryId));
+    appendU32(data,
+      geometryIndexToAssociation[static_cast<std::size_t>(element.geometryIdIndex)]);
     appendU32(data, 0);
   }
   blocks.push_back(std::move(triangles));

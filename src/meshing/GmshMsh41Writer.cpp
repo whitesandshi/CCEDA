@@ -15,7 +15,7 @@ namespace cceda::meshing
 {
 namespace
 {
-using ElementKey = std::pair<domain::MeshRegionId, std::string>;
+using ElementKey = std::pair<domain::MeshRegionId, std::string_view>;
 
 struct ElementGroup
 {
@@ -57,7 +57,7 @@ std::vector<ElementGroup> makeGroups(
   {
     ElementGroup group;
     group.regionId = key.first;
-    group.geometryId = key.second;
+    group.geometryId = std::string(key.second);
     group.entityTag = nextTag++;
     group.elements = std::move(elements);
     std::sort(group.elements.begin(), group.elements.end(),
@@ -130,7 +130,7 @@ GmshMsh41WriteResult writeGmshMsh41ForOptimization(
   std::map<ElementKey, std::vector<const domain::MeshElement*>> groupedVolumes;
   for (const domain::MeshElement& element : mesh.elements)
   {
-    const ElementKey key{element.regionId, element.geometryId};
+    const ElementKey key{element.regionId, mesh.elementGeometryId(element)};
     if (element.type == domain::MeshElementType::Triangle3)
     {
       groupedSurfaces[key].push_back(&element);

@@ -59,16 +59,16 @@ cceda::domain::MeshModel makeExistingWorkerMesh(
   mesh.backendVersion = "1";
   mesh.conformity = MeshConformity::NonConformal;
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, "existing/vertex-1"},
-    {2, 1.0, 0.0, 0.0, "existing/vertex-2"},
-    {3, 0.0, 1.0, 0.0, "existing/vertex-3"},
-    {4, 0.0, 0.0, 1.0, {}},
+    {1, 0.0, 0.0, 0.0, mesh.internGeometryId("existing/vertex-1")},
+    {2, 1.0, 0.0, 0.0, mesh.internGeometryId("existing/vertex-2")},
+    {3, 0.0, 1.0, 0.0, mesh.internGeometryId("existing/vertex-3")},
+    {4, 0.0, 0.0, 1.0, NoMeshGeometryId},
   };
   mesh.elements = {
-    {101, MeshElementType::Triangle3, {1, 2, 3, 0}, 10,
-      "existing/face-1"},
-    {102, MeshElementType::Tetrahedron4, {1, 2, 3, 4}, 10,
-      "existing/solid-1"},
+    {101, MeshElementType::Triangle3, mesh.internGeometryId("existing/face-1"),
+      {1, 2, 3, 0}, 10},
+    {102, MeshElementType::Tetrahedron4, mesh.internGeometryId("existing/solid-1"),
+      {1, 2, 3, 4}, 10},
   };
   mesh.regions = {
     {10, {"existing/solid-1"}},
@@ -325,7 +325,7 @@ bool multiRegionJobCommitsEverySolid(
         [&](const cceda::domain::MeshElement& element) {
           const auto expected = solidByRegion.find(element.regionId);
           return expected != solidByRegion.end()
-            && element.geometryId == expected->second;
+            && project.currentMesh()->elementGeometryId(element) == expected->second;
         }),
       "every committed element should retain its region Solid association");
 }
@@ -882,22 +882,23 @@ cceda::domain::MeshModel makeOptimizableTetrahedralMesh(
   mesh.backendId = "gmsh";
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto solid1 = mesh.internGeometryId("solid-1");
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, "solid-1"},
-    {2, 1.0, 0.0, 0.0, "solid-1"},
-    {3, 0.0, 1.0, 0.0, "solid-1"},
-    {4, 0.0, 0.0, 1.0, "solid-1"},
-    {5, 0.1, 0.1, interiorZ, "solid-1"},
+    {1, 0.0, 0.0, 0.0, solid1},
+    {2, 1.0, 0.0, 0.0, solid1},
+    {3, 0.0, 1.0, 0.0, solid1},
+    {4, 0.0, 0.0, 1.0, solid1},
+    {5, 0.1, 0.1, interiorZ, solid1},
   };
   mesh.elements = {
-    {1, MeshElementType::Triangle3, {1, 3, 2, 0}, 1, "solid-1"},
-    {2, MeshElementType::Triangle3, {1, 2, 4, 0}, 1, "solid-1"},
-    {3, MeshElementType::Triangle3, {2, 3, 4, 0}, 1, "solid-1"},
-    {4, MeshElementType::Triangle3, {3, 1, 4, 0}, 1, "solid-1"},
-    {5, MeshElementType::Tetrahedron4, {1, 2, 3, 5}, 1, "solid-1"},
-    {6, MeshElementType::Tetrahedron4, {1, 2, 5, 4}, 1, "solid-1"},
-    {7, MeshElementType::Tetrahedron4, {2, 3, 5, 4}, 1, "solid-1"},
-    {8, MeshElementType::Tetrahedron4, {3, 1, 5, 4}, 1, "solid-1"},
+    {1, MeshElementType::Triangle3, solid1, {1, 3, 2, 0}, 1},
+    {2, MeshElementType::Triangle3, solid1, {1, 2, 4, 0}, 1},
+    {3, MeshElementType::Triangle3, solid1, {2, 3, 4, 0}, 1},
+    {4, MeshElementType::Triangle3, solid1, {3, 1, 4, 0}, 1},
+    {5, MeshElementType::Tetrahedron4, solid1, {1, 2, 3, 5}, 1},
+    {6, MeshElementType::Tetrahedron4, solid1, {1, 2, 5, 4}, 1},
+    {7, MeshElementType::Tetrahedron4, solid1, {2, 3, 5, 4}, 1},
+    {8, MeshElementType::Tetrahedron4, solid1, {3, 1, 5, 4}, 1},
   };
   mesh.regions = {{1, {"solid-1"}}};
   return mesh;

@@ -2,6 +2,7 @@
 
 #include "domain/MeshModel.h"
 #include "domain/Revisions.h"
+#include "mesh_quality/MeshQuality.h"
 #include "mesh_quality/MeshQualityColoring.h"
 
 #include <cstdint>
@@ -39,6 +40,7 @@ struct MeshQualityColoringRequest
   mesh_quality::MeshQualityMetric metric =
     mesh_quality::MeshQualityMetric::TriangleMinimumAngle;
   mesh_quality::MeshQualityThresholdProfile profile;
+  std::shared_ptr<const mesh_quality::MeshQualityReport> cachedReport;
 };
 
 class IViewportController

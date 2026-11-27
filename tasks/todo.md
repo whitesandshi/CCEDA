@@ -293,9 +293,9 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Sync outdated clauses in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with implemented tests, Binary MSH 4.1 export, and persistence capabilities.
 
 ### 2. `MeshModel` Memory Compaction & Hot-Path Performance
-- [ ] Intern `geometryId` strings in `domain::MeshModel` (`uint32_t` table indices instead of per-node/per-element `std::string` heap allocations).
-- [ ] Remove per-element `std::unordered_set<MeshNodeId>` allocations in `domain::validateMeshModel` (`src/domain/MeshModel.cpp`).
-- [ ] Reuse cached per-element quality metrics from `AcceptedMeshQuality` in `OccMeshTriangulation` when re-classifying quality color bands instead of re-running full `evaluateMeshQuality`.
+- [x] Intern `geometryId` strings in `domain::MeshModel` (`uint32_t` table indices instead of per-node/per-element `std::string` heap allocations).
+- [x] Remove per-element `std::unordered_set<MeshNodeId>` allocations in `domain::validateMeshModel` (`src/domain/MeshModel.cpp`).
+- [x] Reuse cached per-element quality metrics from `AcceptedMeshQuality` in `OccMeshTriangulation` when re-classifying quality color bands instead of re-running full `evaluateMeshQuality`.
 
 ### 3. Large-Assembly CAD Import, Lazy Model Tree & Validation Scaling
 - [ ] Eliminate redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`.

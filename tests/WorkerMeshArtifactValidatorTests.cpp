@@ -26,15 +26,16 @@ cceda::domain::MeshModel makeWorkerMesh()
   mesh.backendId = "gmsh";
   mesh.backendVersion = "4.15.2";
   mesh.conformity = MeshConformity::NonConformal;
+  const auto solid7 = mesh.internGeometryId("solid-7");
   mesh.nodes = {
-    {1, 0.0, 0.0, 0.0, "solid-7"},
-    {2, 1.0, 0.0, 0.0, "solid-7"},
-    {3, 0.0, 1.0, 0.0, "solid-7"},
-    {4, 0.0, 0.0, 1.0, {}},
+    {1, 0.0, 0.0, 0.0, solid7},
+    {2, 1.0, 0.0, 0.0, solid7},
+    {3, 0.0, 1.0, 0.0, solid7},
+    {4, 0.0, 0.0, 1.0, NoMeshGeometryId},
   };
   mesh.elements = {
-    {11, MeshElementType::Triangle3, {1, 2, 3, 0}, 3, "solid-7"},
-    {12, MeshElementType::Tetrahedron4, {1, 2, 3, 4}, 3, "solid-7"},
+    {11, MeshElementType::Triangle3, solid7, {1, 2, 3, 0}, 3},
+    {12, MeshElementType::Tetrahedron4, solid7, {1, 2, 3, 4}, 3},
   };
   mesh.regions = {{3, {"solid-7"}}};
   return mesh;
@@ -44,15 +45,16 @@ cceda::domain::MeshModel makeMultiRegionWorkerMesh()
 {
   using namespace cceda::domain;
   MeshModel mesh = makeWorkerMesh();
+  const auto solid8 = mesh.internGeometryId("solid-8");
   mesh.nodes.insert(mesh.nodes.end(), {
-    {5, 2.0, 0.0, 0.0, "solid-8"},
-    {6, 3.0, 0.0, 0.0, "solid-8"},
-    {7, 2.0, 1.0, 0.0, "solid-8"},
-    {8, 2.0, 0.0, 1.0, {}},
+    {5, 2.0, 0.0, 0.0, solid8},
+    {6, 3.0, 0.0, 0.0, solid8},
+    {7, 2.0, 1.0, 0.0, solid8},
+    {8, 2.0, 0.0, 1.0, NoMeshGeometryId},
   });
   mesh.elements.insert(mesh.elements.end(), {
-    {21, MeshElementType::Triangle3, {5, 6, 7, 0}, 4, "solid-8"},
-    {22, MeshElementType::Tetrahedron4, {5, 6, 7, 8}, 4, "solid-8"},
+    {21, MeshElementType::Triangle3, solid8, {5, 6, 7, 0}, 4},
+    {22, MeshElementType::Tetrahedron4, solid8, {5, 6, 7, 8}, 4},
   });
   mesh.regions.push_back({4, {"solid-8"}});
   return mesh;
@@ -120,7 +122,8 @@ int main()
     "duplicate expected region IDs must be rejected at the policy boundary");
 
   auto crossedRegionAssociation = makeMultiRegionWorkerMesh();
-  crossedRegionAssociation.elements.front().geometryId = "solid-8";
+  crossedRegionAssociation.elements.front().geometryIdIndex =
+    crossedRegionAssociation.internGeometryId("solid-8");
   const auto crossedRegionBytes = meshing::writeMeshBinary(
     crossedRegionAssociation, domain::MeshValidationMode::WorkerArtifact);
   expect(crossedRegionBytes.succeeded(),
@@ -142,7 +145,8 @@ int main()
     "Worker mesh counts must match the control result");
 
   auto foreignAssociation = makeWorkerMesh();
-  foreignAssociation.elements.front().geometryId = "foreign-solid";
+  foreignAssociation.elements.front().geometryIdIndex =
+    foreignAssociation.internGeometryId("foreign-solid");
   const auto foreignBytes = meshing::writeMeshBinary(
     foreignAssociation, domain::MeshValidationMode::WorkerArtifact);
   expect(foreignBytes.succeeded(), "foreign-association fixture should encode");
@@ -151,7 +155,8 @@ int main()
     "Worker mesh geometry associations must stay inside the mapped Solid");
 
   auto foreignNodeAssociation = makeWorkerMesh();
-  foreignNodeAssociation.nodes.front().geometryId = "foreign-face";
+  foreignNodeAssociation.nodes.front().geometryIdIndex =
+    foreignNodeAssociation.internGeometryId("foreign-face");
   const auto foreignNodeBytes = meshing::writeMeshBinary(
     foreignNodeAssociation, domain::MeshValidationMode::WorkerArtifact);
   expect(foreignNodeBytes.succeeded(), "foreign-node fixture should encode");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "domain/MeshModel.h"
+#include "mesh_quality/MeshQuality.h"
 #include "mesh_quality/MeshQualityColoring.h"
 
 #include <AIS_Triangulation.hxx>
@@ -25,13 +26,15 @@ using OccQualitySurfaceTriangulations = std::array<
 buildOccQualitySurfaceTriangulations(
   const domain::MeshModel& mesh,
   mesh_quality::MeshQualityMetric metric,
-  const mesh_quality::MeshQualityThresholdProfile& profile);
+  const mesh_quality::MeshQualityThresholdProfile& profile,
+  const mesh_quality::MeshQualityReport* cachedReport = nullptr);
 
 [[nodiscard]] OccQualitySurfaceTriangulations
 buildOccQualityVolumeTriangulations(
   const domain::MeshModel& mesh,
   mesh_quality::MeshQualityMetric metric,
-  const mesh_quality::MeshQualityThresholdProfile& profile);
+  const mesh_quality::MeshQualityThresholdProfile& profile,
+  const mesh_quality::MeshQualityReport* cachedReport = nullptr);
 
 using OccElementTriangulations = std::unordered_map<
   domain::MeshElementId, occ::handle<Poly_Triangulation>>;

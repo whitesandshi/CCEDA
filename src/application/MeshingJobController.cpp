@@ -68,6 +68,7 @@ struct ArtifactValidation
   std::optional<domain::MeshModel> mesh;
   std::optional<meshing::MeshQualityJsonArtifact> quality;
   std::optional<mesh_quality::MeshQualityIssueDetails> issueElementDetails;
+  std::optional<mesh_quality::MeshQualityReport> qualityReport;
   std::optional<domain::MeshOptimizationResult> optimizationResult;
 };
 
@@ -140,6 +141,7 @@ ArtifactValidation invalidArtifact(QString detail)
   return {
     false,
     std::move(detail),
+    std::nullopt,
     std::nullopt,
     std::nullopt,
     std::nullopt,
@@ -877,7 +879,7 @@ ArtifactValidation validateArtifacts(
   {
     return invalidArtifact(QString::fromStdString(meshValidation.detail));
   }
-  const mesh_quality::MeshQualityEvaluationResult recomputed =
+  mesh_quality::MeshQualityEvaluationResult recomputed =
     mesh_quality::evaluateMeshQuality(
       *meshValidation.mesh,
       domain::MeshValidationMode::WorkerArtifact);
@@ -912,6 +914,7 @@ ArtifactValidation validateArtifacts(
     std::move(*meshValidation.mesh),
     std::move(*quality.artifact),
     std::move(*issueElementDetails),
+    std::move(*recomputed.report),
     std::nullopt,
   };
 }
@@ -1197,7 +1200,7 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
     }
   }
 
-  const mesh_quality::MeshQualityEvaluationResult recomputed =
+  mesh_quality::MeshQualityEvaluationResult recomputed =
     mesh_quality::evaluateMeshQuality(
       optimizedMesh, domain::MeshValidationMode::WorkerArtifact);
   if (!recomputed.succeeded())
@@ -1261,6 +1264,7 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
       std::nullopt,
       std::nullopt,
       std::nullopt,
+      std::nullopt,
       std::move(optimizationResult),
     };
   }
@@ -1279,6 +1283,7 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
     std::move(optimizedMesh),
     std::move(*quality.artifact),
     std::move(*issueElementDetails),
+    std::move(*recomputed.report),
     std::move(optimizationResult),
   };
 }
@@ -1898,10 +1903,17 @@ private:
             "Verified optimization output did not retain mesh and quality data"));
           return;
         }
+        std::shared_ptr<mesh_quality::MeshQualityReport> elementMetrics;
+        if (validation.qualityReport)
+        {
+          elementMetrics = std::make_shared<mesh_quality::MeshQualityReport>(
+            std::move(*validation.qualityReport));
+        }
         acceptedQuality = makeAcceptedMeshQuality(
           std::move(*validation.quality),
           std::move(*validation.issueElementDetails),
-          0);
+          0,
+          elementMetrics);
         lastStage_ = "committing";
         if (!projectState_.commitMesh(std::move(*validation.mesh)))
         {
@@ -1917,6 +1929,10 @@ private:
         const domain::MeshRevision committedMeshRevision =
           projectState_.meshRevision();
         acceptedQuality->meshRevision = committedMeshRevision;
+        if (elementMetrics)
+        {
+          elementMetrics->meshRevision = committedMeshRevision;
+        }
         optimizationResult.resultingMeshRevision = committedMeshRevision;
         optimizationResult.optimizedQuality.meshRevision = committedMeshRevision;
       }
@@ -1958,11 +1974,18 @@ private:
         "Verified output did not retain mesh and quality data"));
       return;
     }
+    std::shared_ptr<mesh_quality::MeshQualityReport> elementMetrics;
+    if (validation.qualityReport)
+    {
+      elementMetrics = std::make_shared<mesh_quality::MeshQualityReport>(
+        std::move(*validation.qualityReport));
+    }
     std::shared_ptr<AcceptedMeshQuality> quality =
       makeAcceptedMeshQuality(
         std::move(*validation.quality),
         std::move(*validation.issueElementDetails),
-        0);
+        0,
+        elementMetrics);
 
     lastStage_ = "committing";
     if (!projectState_.commitMesh(std::move(*validation.mesh)))
@@ -1981,6 +2004,10 @@ private:
     const domain::MeshRevision committedMeshRevision =
       projectState_.meshRevision();
     quality->meshRevision = committedMeshRevision;
+    if (elementMetrics)
+    {
+      elementMetrics->meshRevision = committedMeshRevision;
+    }
     ExperimentalMeshingJobResult result{
       active_->submission.jobId,
       active_->sourceGeometryRevision,

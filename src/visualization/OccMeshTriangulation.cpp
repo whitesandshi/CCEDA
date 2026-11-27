@@ -227,6 +227,49 @@ std::optional<double> triangleMetricValue(
   }
   return std::nullopt;
 }
+
+bool canReuseCachedReport(
+  const domain::MeshModel& mesh,
+  const mesh_quality::MeshQualityReport& report) noexcept
+{
+  if (mesh.meshRevision == 0
+    || mesh.sourceGeometryRevision == 0
+    || report.meshRevision != mesh.meshRevision
+    || report.sourceGeometryRevision != mesh.sourceGeometryRevision)
+  {
+    return false;
+  }
+
+  std::size_t triangleIndex = 0;
+  std::size_t tetrahedronIndex = 0;
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.type == domain::MeshElementType::Triangle3)
+    {
+      if (triangleIndex >= report.triangles.size()
+        || report.triangles[triangleIndex].elementId != element.id)
+      {
+        return false;
+      }
+      ++triangleIndex;
+    }
+    else if (element.type == domain::MeshElementType::Tetrahedron4)
+    {
+      if (tetrahedronIndex >= report.tetrahedra.size()
+        || report.tetrahedra[tetrahedronIndex].elementId != element.id)
+      {
+        return false;
+      }
+      ++tetrahedronIndex;
+    }
+    else
+    {
+      return false;
+    }
+  }
+  return triangleIndex == report.triangles.size()
+    && tetrahedronIndex == report.tetrahedra.size();
+}
 }
 
 occ::handle<Poly_Triangulation> buildOccSurfaceTriangulation(
@@ -247,7 +290,8 @@ bool isVolumeQualityMetric(mesh_quality::MeshQualityMetric metric) noexcept
 OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
   const domain::MeshModel& mesh,
   mesh_quality::MeshQualityMetric metric,
-  const mesh_quality::MeshQualityThresholdProfile& profile)
+  const mesh_quality::MeshQualityThresholdProfile& profile,
+  const mesh_quality::MeshQualityReport* cachedReport)
 {
   OccQualitySurfaceTriangulations result{};
   if (!isVolumeQualityMetric(metric)
@@ -256,36 +300,50 @@ OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
     return result;
   }
 
-  const mesh_quality::MeshQualityEvaluationResult evaluation =
-    mesh_quality::evaluateMeshQuality(
+  mesh_quality::MeshQualityEvaluationResult evaluation;
+  const mesh_quality::MeshQualityReport* report = nullptr;
+  if (cachedReport != nullptr && canReuseCachedReport(mesh, *cachedReport))
+  {
+    report = cachedReport;
+  }
+  else
+  {
+    evaluation = mesh_quality::evaluateMeshQuality(
       mesh, domain::MeshValidationMode::CommittedMesh);
-  if (!evaluation.report || evaluation.report->tetrahedra.empty())
+    if (!evaluation.report)
+    {
+      return result;
+    }
+    report = &*evaluation.report;
+  }
+
+  if (report->tetrahedra.empty())
   {
     return result;
   }
 
-  std::unordered_map<domain::MeshElementId, const domain::MeshElement*> tetsById;
-  tetsById.reserve(evaluation.report->tetrahedra.size());
+  std::array<std::vector<const domain::MeshElement*>, 4> bandTets;
+  std::size_t tetrahedronIndex = 0;
   for (const domain::MeshElement& element : mesh.elements)
   {
-    if (element.type == domain::MeshElementType::Tetrahedron4)
-    {
-      tetsById.emplace(element.id, &element);
-    }
-  }
-
-  std::array<std::vector<const domain::MeshElement*>, 4> bandTets;
-  for (const mesh_quality::TetrahedronQuality& quality : evaluation.report->tetrahedra)
-  {
-    const auto found = tetsById.find(quality.elementId);
-    if (found == tetsById.end())
+    if (element.type != domain::MeshElementType::Tetrahedron4)
     {
       continue;
+    }
+    if (tetrahedronIndex >= report->tetrahedra.size())
+    {
+      return result;
+    }
+    const mesh_quality::TetrahedronQuality& quality =
+      report->tetrahedra[tetrahedronIndex++];
+    if (quality.elementId != element.id)
+    {
+      return result;
     }
     const std::optional<double> numeric = tetrahedronMetricValue(quality, metric);
     const mesh_quality::MeshQualityBand band = mesh_quality::classifyMetric(
       metric, numeric, std::nullopt, profile);
-    bandTets.at(static_cast<std::size_t>(band)).push_back(found->second);
+    bandTets[static_cast<std::size_t>(band)].push_back(&element);
   }
 
   NodeLookup nodesById;
@@ -304,7 +362,7 @@ OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
 
   for (std::size_t bandIndex = 0; bandIndex < bandTets.size(); ++bandIndex)
   {
-    const auto& elements = bandTets.at(bandIndex);
+    const auto& elements = bandTets[bandIndex];
     if (elements.empty())
     {
       continue;
@@ -348,7 +406,7 @@ OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
         }
       }
     }
-    result.at(bandIndex) = buildTriangulationFromNodeTriplets(nodesById, triangles);
+    result[bandIndex] = buildTriangulationFromNodeTriplets(nodesById, triangles);
   }
   return result;
 }
@@ -356,7 +414,8 @@ OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
 OccQualitySurfaceTriangulations buildOccQualitySurfaceTriangulations(
   const domain::MeshModel& mesh,
   mesh_quality::MeshQualityMetric metric,
-  const mesh_quality::MeshQualityThresholdProfile& profile)
+  const mesh_quality::MeshQualityThresholdProfile& profile,
+  const mesh_quality::MeshQualityReport* cachedReport)
 {
   OccQualitySurfaceTriangulations result{};
   if (!mesh_quality::validateThresholdProfile(profile))
@@ -364,28 +423,66 @@ OccQualitySurfaceTriangulations buildOccQualitySurfaceTriangulations(
     return result;
   }
 
-  const mesh_quality::MeshQualityEvaluationResult evaluation =
-    mesh_quality::evaluateMeshQuality(
+  mesh_quality::MeshQualityEvaluationResult evaluation;
+  const mesh_quality::MeshQualityReport* report = nullptr;
+  if (cachedReport != nullptr && canReuseCachedReport(mesh, *cachedReport))
+  {
+    report = cachedReport;
+  }
+  else
+  {
+    evaluation = mesh_quality::evaluateMeshQuality(
       mesh, domain::MeshValidationMode::CommittedMesh);
-  if (!evaluation.report)
+    if (!evaluation.report)
+    {
+      return result;
+    }
+    report = &*evaluation.report;
+  }
+
+  if (report->triangles.empty())
   {
     return result;
   }
 
-  std::array<std::unordered_set<domain::MeshElementId>, 4> elementIds;
-  for (const mesh_quality::TriangleQuality& quality : evaluation.report->triangles)
+  std::array<std::vector<std::array<domain::MeshNodeId, 3>>, 4> bandTriangles;
+  std::size_t triangleIndex = 0;
+  for (const domain::MeshElement& element : mesh.elements)
   {
+    if (element.type != domain::MeshElementType::Triangle3)
+    {
+      continue;
+    }
+    if (triangleIndex >= report->triangles.size())
+    {
+      return result;
+    }
+    const mesh_quality::TriangleQuality& quality =
+      report->triangles[triangleIndex++];
+    if (quality.elementId != element.id)
+    {
+      return result;
+    }
     const std::optional<double> numeric = triangleMetricValue(quality, metric);
     const std::optional<bool> boolean =
       metric == mesh_quality::MeshQualityMetric::TriangleNormalConsistent
         ? std::optional<bool>(quality.normalConsistent) : std::nullopt;
     const mesh_quality::MeshQualityBand band = mesh_quality::classifyMetric(
       metric, numeric, boolean, profile);
-    elementIds.at(static_cast<std::size_t>(band)).insert(quality.elementId);
+    bandTriangles[static_cast<std::size_t>(band)].push_back({
+      element.nodeIds[0], element.nodeIds[1], element.nodeIds[2]});
   }
-  for (std::size_t index = 0; index < elementIds.size(); ++index)
+
+  NodeLookup nodesById;
+  nodesById.reserve(mesh.nodes.size());
+  for (const domain::MeshNode& node : mesh.nodes)
   {
-    result.at(index) = buildOccSurfaceTriangulationImpl(mesh, &elementIds.at(index));
+    nodesById.emplace(node.id, &node);
+  }
+  for (std::size_t index = 0; index < bandTriangles.size(); ++index)
+  {
+    result[index] = buildTriangulationFromNodeTriplets(
+      nodesById, bandTriangles[index]);
   }
   return result;
 }

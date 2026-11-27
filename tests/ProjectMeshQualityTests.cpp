@@ -29,10 +29,11 @@ cceda::domain::MeshModel meshFixture()
   mesh.backendId = "test";
   mesh.backendVersion = "1";
   mesh.conformity = MeshConformity::NonConformal;
-  mesh.nodes = {{10, 0, 0, 0, {}}, {20, 1, 0, 0, {}},
-    {30, 0, 1, 0, {}}, {40, 0, 0, 1, {}}};
-  mesh.elements = {{101, MeshElementType::Triangle3, {10, 20, 30, 0}, 1, "solid"},
-    {201, MeshElementType::Tetrahedron4, {10, 20, 30, 40}, 1, "solid"}};
+  const auto solid = mesh.internGeometryId("solid");
+  mesh.nodes = {{10, 0, 0, 0, NoMeshGeometryId}, {20, 1, 0, 0, NoMeshGeometryId},
+    {30, 0, 1, 0, NoMeshGeometryId}, {40, 0, 0, 1, NoMeshGeometryId}};
+  mesh.elements = {{101, MeshElementType::Triangle3, solid, {10, 20, 30, 0}, 1},
+    {201, MeshElementType::Tetrahedron4, solid, {10, 20, 30, 40}, 1}};
   mesh.regions = {{1, {"solid"}}};
   return mesh;
 }
@@ -81,8 +82,9 @@ int main()
     "inverted tetrahedra cannot become stored accepted quality");
 
   changed = mesh;
-  changed.nodes.push_back({50, 0, -1, 0, {}});
-  changed.elements.push_back({102, domain::MeshElementType::Triangle3, {10, 20, 50, 0}, 1, "solid"});
+  changed.nodes.push_back({50, 0, -1, 0, domain::NoMeshGeometryId});
+  changed.elements.push_back({102, domain::MeshElementType::Triangle3,
+    changed.internGeometryId("solid"), {10, 20, 50, 0}, 1});
   const auto warningBytes = writeProjectMeshQuality(changed);
   const auto warnings = readProjectMeshQuality(warningBytes.bytes, changed);
   expect(warningBytes.succeeded() && warnings.succeeded() && warnings.report->issues.size() == 2,
