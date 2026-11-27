@@ -270,6 +270,25 @@ int main(int argc, char* argv[])
   critical->setText("0.15");
   expect(preset->currentIndex() == 0 && apply->isEnabled() && panel.coloringRequest().has_value(),
     "editing volume boundaries switches back to custom thresholds and enables coloring");
+  {
+    const auto captured = panel.coloringSelection();
+    expect(captured.metric == cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian
+        && captured.presetId.empty()
+        && captured.customThresholds.has_value()
+        && captured.customThresholds->warningBoundary == 0.4
+        && captured.customThresholds->criticalBoundary == 0.15,
+      "coloringSelection captures active custom metric and thresholds");
+    cceda::mesh_quality::MeshQualityColoringSelection presetSelection;
+    presetSelection.metric = cceda::mesh_quality::MeshQualityMetric::TriangleMinimumAngle;
+    presetSelection.presetId = "surface-strict/1";
+    panel.applyColoringSelection(presetSelection);
+    expect(panel.coloringSelection() == presetSelection
+        && warning->text() == "40" && critical->text() == "30",
+      "applyColoringSelection restores approved preset selection and threshold fields");
+    panel.applyColoringSelection(captured);
+    expect(panel.coloringSelection() == captured,
+      "applyColoringSelection restores custom numeric thresholds");
+  }
   auto* mismatch = panel.findChild<QLabel*>("qualitySettingsMismatch");
   expect(mismatch && mismatch->isHidden(), "settings mismatch banner starts hidden");
   panel.setSettingsMismatch(true);

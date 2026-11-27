@@ -1,12 +1,15 @@
 #include "MainWindow.h"
 
+#include "GeometryValidationPanel.h"
 #include "MeshingTaskPanel.h"
 #include "QualityInspectionPanel.h"
+#include "domain/MeshingValidationGate.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <QDateTime>
 #include <QDir>
+#include <QMessageBox>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -31,6 +34,54 @@ void MainWindow::startMeshing()
     meshingPanel_->showFailure(tr("MESH_GEOMETRY_UNAVAILABLE"),
                                tr("Import a valid, meshable STEP solid before generating a mesh."));
     return;
+  }
+
+  const auto gate = domain::evaluateMeshingValidationGate(
+    document_,
+    geometryValidationPanel_ ? geometryValidationPanel_->latestReport() : std::nullopt,
+    meshingPanel_->mode());
+  if (gate.status == domain::MeshingGateStatus::BlockedFatalIssue)
+  {
+    const QString detail = tr("Geometry validation reported a fatal issue. Repair the geometry before meshing.");
+    meshingPanel_->showFailure("MESH_GEOMETRY_FATAL_ERROR", detail);
+    appendLog(tr("MESH_GEOMETRY_FATAL_ERROR: %1").arg(detail));
+    return;
+  }
+  if (gate.status == domain::MeshingGateStatus::BlockedConformalError)
+  {
+    const QString detail = tr("Conformal multi-region meshing is blocked by %1 geometry error(s). Repair the issues or switch to independent-Solid mode.")
+      .arg(static_cast<qulonglong>(gate.blockedTargetIds.size()));
+    meshingPanel_->showFailure("MESH_CONFORMAL_BLOCKED_BY_ERRORS", detail);
+    appendLog(tr("MESH_CONFORMAL_BLOCKED_BY_ERRORS: %1").arg(detail));
+    return;
+  }
+  if (gate.status == domain::MeshingGateStatus::BlockedNoMeshableSolids)
+  {
+    meshingPanel_->showFailure("MESH_GEOMETRY_UNAVAILABLE",
+                               tr("No valid, unblocked meshable solids remain for meshing."));
+    return;
+  }
+  if (gate.status == domain::MeshingGateStatus::ConfirmSkipBlockedSolids)
+  {
+    QStringList blockedNames;
+    for (const std::string& id : gate.blockedTargetIds)
+    {
+      blockedNames.append(QString::fromStdString(id));
+    }
+    const auto answer = QMessageBox::question(
+      this,
+      tr("Skip Blocked Solids?"),
+      tr("Geometry validation blocked %1 target(s):\n%2\n\nSkip blocked solids and mesh the remaining %3 valid solid(s) in independent mode?")
+        .arg(static_cast<qulonglong>(gate.blockedTargetIds.size()))
+        .arg(blockedNames.join(", "))
+        .arg(static_cast<qulonglong>(gate.validMeshableSolidCount)),
+      QMessageBox::Yes | QMessageBox::No,
+      QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+    {
+      statusBar()->showMessage(tr("Meshing cancelled before skipping blocked solids"));
+      return;
+    }
   }
 
   meshingPanel_->commitSettingsEdits();

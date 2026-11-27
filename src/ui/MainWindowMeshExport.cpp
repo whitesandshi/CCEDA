@@ -13,11 +13,12 @@
 
 namespace
 {
-cceda::domain::MeshExportSettings workbenchMeshExportSettings()
+cceda::domain::MeshExportSettings workbenchMeshExportSettings(
+  cceda::domain::MeshExportEncoding encoding)
 {
   return {
     cceda::domain::MeshExportFormatVersion{4, 1},
-    cceda::domain::MeshExportEncoding::Ascii,
+    encoding,
     "physical-groups",
   };
 }
@@ -94,13 +95,21 @@ void MainWindow::exportCurrentMeshDialog()
   const QString suggestedPath = QDir(
     QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
       .filePath(baseName + ".msh");
+  const QString asciiFilter = tr("Gmsh MSH 4.1 ASCII (*.msh)");
+  const QString binaryFilter = tr("Gmsh MSH 4.1 Binary (*.msh)");
+  QString selectedFilter = asciiFilter;
   const QString selectedPath = QFileDialog::getSaveFileName(this,
     tr("Export Current Mesh"), suggestedPath,
-    tr("Gmsh MSH files (*.msh);;All files (*.*)"));
+    QString("%1;;%2;;%3").arg(asciiFilter, binaryFilter, tr("All files (*.*)")),
+    &selectedFilter);
   if (selectedPath.isEmpty())
   {
     return;
   }
+
+  const auto encoding = selectedFilter == binaryFilter
+    ? domain::MeshExportEncoding::Binary
+    : domain::MeshExportEncoding::Ascii;
 
   std::optional<application::MeshExportResult> immediateResult;
   try
@@ -108,7 +117,7 @@ void MainWindow::exportCurrentMeshDialog()
     const std::filesystem::path finalPath = std::filesystem::absolute(
       std::filesystem::path(selectedPath.toStdWString())).lexically_normal();
     immediateResult = meshExportController_->start(
-      workbenchMeshExportSettings(), finalPath);
+      workbenchMeshExportSettings(encoding), finalPath);
   }
   catch (...)
   {

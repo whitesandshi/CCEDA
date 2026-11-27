@@ -7,6 +7,7 @@
 #include "domain/ProjectState.h"
 #include "geometry/IGeometryHealingService.h"
 #include "geometry/IProjectGeometryStorage.h"
+#include "mesh_quality/MeshQualityColoring.h"
 #include "persistence/MeshSettingsJson.h"
 
 #include <QStringList>
@@ -52,7 +53,8 @@ public:
     domain::HealingHistory healingHistory = {},
     std::vector<geometry::HealingUndoSnapshot> healingSnapshots = {},
     std::optional<domain::GeometryValidationReport> validationReport = std::nullopt,
-    domain::MeshTaskHistory taskHistory = {});
+    domain::MeshTaskHistory taskHistory = {},
+    mesh_quality::MeshQualityColoringSelection qualityColoring = {});
 
 private:
   friend QString saveProjectPackage(const QString&, const ProjectSaveSnapshot&,
@@ -67,6 +69,7 @@ private:
   std::vector<geometry::HealingUndoSnapshot> healingSnapshots_;
   std::optional<domain::GeometryValidationReport> validationReport_;
   domain::MeshTaskHistory taskHistory_;
+  mesh_quality::MeshQualityColoringSelection qualityColoring_;
 };
 
 struct OpenedProject
@@ -82,7 +85,9 @@ struct OpenedProject
   std::vector<geometry::HealingUndoSnapshot> healingSnapshots;
   std::optional<domain::GeometryValidationReport> validationReport;
   domain::MeshTaskHistory taskHistory;
+  mesh_quality::MeshQualityColoringSelection qualityColoring;
   QStringList missingOptionalLogs;
+  QStringList damagedUndoSnapshots;
 };
 
 struct ProjectOpenResult

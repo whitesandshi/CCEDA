@@ -274,3 +274,11 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Add settings-mismatch markers to `MeshingTaskPanel` and `QualityInspectionPanel` when settings diverge from the current committed mesh.
 - [x] Add approved volume threshold presets (`volume-balanced/1`, `volume-strict/1`) in `MeshQualityColoring` and `QualityInspectionPanelColoring`.
 - [x] Add `THIRD_PARTY_NOTICES.md` deployment (`LIC-005`), update `translations/cceda_zh_CN.ts` and docs, and run full Release x64 build and test suite.
+
+## Persisted Quality Coloring, Undo-Snapshot Recovery, Binary MSH 4.1 & Meshing Validation Gate
+
+- [x] Add `MeshQualityColoringSelection` contract, strict bounded `QualityColoringJson` codec (`persistence.quality_coloring_json`), and `mesh/quality-coloring.json` roundtrip in `ProjectPackage` and `QualityInspectionPanel`.
+- [x] Implement graceful `undo-snapshot` damage recovery in `ProjectResourceVerification`, `ProjectZipArchive`, and `ProjectPackage` so damaged snapshots disable affected undo steps without blocking current geometry load.
+- [x] Add deterministic little-endian Binary MSH 4.1 support to `GmshMsh41MeshExporter` (verified by Gmsh readback) and expose ASCII/Binary filter selection in `MainWindowMeshExport.cpp`.
+- [x] Add dependency-free `MeshingValidationGate.h` (`domain.meshing_validation_gate`), wire validation gating into `MainWindowMeshing.cpp`, and add `View -> Panels` dock visibility toggles in `MainWindow.cpp`.
+- [x] Update `translations/cceda_zh_CN.ts`, specifications, and verify full Release x64 build and all 39 tests.

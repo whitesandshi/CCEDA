@@ -240,7 +240,10 @@ arrays. Default output/input and issue budgets reuse 16 MiB and 100,000 issues.
 
 This module validates quality consistency. The package transaction must also
 verify mesh and quality entry hashes, geometry mappings, and the current geometry
-revision before applying either entry to live project state. Threshold policy persistence remains pending.
+revision before applying either entry to live project state. Optional quality
+coloring threshold selections are persisted separately in
+`mesh/quality-coloring.json` (`cceda.mesh-quality-coloring/0.1`, bounded to
+16 KiB and nesting depth 4).
 
 Acceptance includes paired meshbin/quality roundtrip, exact committed revisions,
 preserved accepted warning IDs and reconstructed details, rejection of modified
@@ -306,8 +309,11 @@ archive names, compression-ratio limits, link handling, and safe resource lookup
 Logical names must not be resolved directly against an untrusted filesystem
 directory. This verifier neither extracts resources nor changes project state.
 Section 21 covers payload decoding, identity, exact revision checks, and
-atomic Save/Open. Optional undo-snapshot recovery remains pending. Until undo recovery is implemented, declared
-snapshot corruption is conservatively rejected.
+atomic Save/Open. Missing or damaged `geometry/snapshots/*.xbf` entries with
+role `undo-snapshot` are recorded as recovery warnings rather than aborting
+project open; affected undo/redo steps are disabled while current geometry
+still loads cleanly. Saving continues to require every declared resource
+(including logs and undo snapshots) to be intact.
 
 Acceptance covers required declarations, resource pairs, unsupported features,
 pre-I/O budgets, missing resources, same-size tampering, truncated/extra data,
@@ -414,9 +420,12 @@ with the existing ZIP, settings, mesh binary, and quality limits in effect.
 An unreadable XCAF yields a compatibility error. Nonempty healing history
 (`geometry/healing-history.json` with paired `geometry/snapshots/<operationId>.xbf`
 and `-after.xbf` undo snapshots), the geometry validation report
-(`geometry/report.json`), and lightweight meshing task history
+(`geometry/report.json`), lightweight meshing task history
 (`mesh/task-history.json`, schema `cceda.mesh-task-history/0.1`, bounded to 512 KiB
-and 500 job summaries without raw mesh arrays) are persisted when non-empty and
-validated on open. Persisted quality-color thresholds remain a later slice.
+and 500 job summaries without raw mesh arrays), and non-uniform mesh quality
+coloring selections (`mesh/quality-coloring.json`, schema
+`cceda.mesh-quality-coloring/0.1`, bounded to 16 KiB) are persisted when non-empty
+and validated on open. Damaged or missing undo snapshots disable only the
+affected undo/redo steps while preserving current geometry loading.
 Log entries are optional and their absence is reported during open. Workbench log
 text is session-local.

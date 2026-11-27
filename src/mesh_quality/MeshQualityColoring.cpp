@@ -216,4 +216,62 @@ MeshQualityColor colorForBand(MeshQualityBand band) noexcept
   }
   return {128, 128, 128};
 }
+
+std::optional<MeshQualityMetric> parseStableMetricId(
+  std::string_view id) noexcept
+{
+  constexpr MeshQualityMetric allMetrics[] = {
+    MeshQualityMetric::TriangleArea,
+    MeshQualityMetric::TriangleAspectRatio,
+    MeshQualityMetric::TriangleMinimumAngle,
+    MeshQualityMetric::TriangleMaximumAngle,
+    MeshQualityMetric::TriangleNormalConsistent,
+    MeshQualityMetric::TetrahedronSignedVolume,
+    MeshQualityMetric::TetrahedronAspectRatio,
+    MeshQualityMetric::TetrahedronMinimumDihedralAngle,
+    MeshQualityMetric::TetrahedronScaledJacobian,
+  };
+  for (const MeshQualityMetric metric : allMetrics)
+  {
+    if (stableMetricId(metric) == id)
+    {
+      return metric;
+    }
+  }
+  return std::nullopt;
+}
+
+bool isValidColoringSelection(
+  const MeshQualityColoringSelection& selection) noexcept
+{
+  if (!selection.metric.has_value())
+  {
+    return selection.presetId.empty() && !selection.customThresholds.has_value();
+  }
+  const MeshQualityMetric metric = *selection.metric;
+  if (stableMetricId(metric).empty())
+  {
+    return false;
+  }
+  const MeshQualityDirection direction = metricDirection(metric);
+  if (direction == MeshQualityDirection::TrueRequired
+      || direction == MeshQualityDirection::PositiveRequired)
+  {
+    return selection.presetId.empty() && !selection.customThresholds.has_value();
+  }
+  if (!selection.presetId.empty())
+  {
+    if (selection.customThresholds.has_value())
+    {
+      return false;
+    }
+    const auto profile = findApprovedThresholdProfile(selection.presetId);
+    return profile.has_value() && thresholdFor(*profile, metric).has_value();
+  }
+  if (!selection.customThresholds.has_value())
+  {
+    return false;
+  }
+  return hasThresholdsForDirection(direction, *selection.customThresholds);
+}
 }

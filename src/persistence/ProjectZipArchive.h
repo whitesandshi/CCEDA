@@ -52,6 +52,7 @@ public:
     const QString& path, const ProjectZipOptions& options = {});
   [[nodiscard]] const ProjectManifest& manifest() const noexcept;
   [[nodiscard]] const QStringList& missingOptionalLogs() const noexcept;
+  [[nodiscard]] const QStringList& damagedUndoSnapshots() const noexcept;
   [[nodiscard]] ProjectResourceOpenResult openResource(const QString& path) const;
 private:
   friend ProjectZipResult writeNewProjectZip(const QString&, const ProjectManifest&,

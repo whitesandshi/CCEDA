@@ -4,9 +4,12 @@
 #include <QLocale>
 #include <QStringConverter>
 #include <QTextStream>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <new>
@@ -66,7 +69,8 @@ struct NodeClassification
   return settings.formatVersion.has_value()
     && settings.formatVersion->major == 4
     && settings.formatVersion->minor == 1
-    && settings.encoding == domain::MeshExportEncoding::Ascii
+    && (settings.encoding == domain::MeshExportEncoding::Ascii
+      || settings.encoding == domain::MeshExportEncoding::Binary)
     && settings.regionPolicyId == "physical-groups";
 }
 
@@ -352,6 +356,263 @@ void writeMsh41(QTextStream& output, const ExportPlan& plan)
   writeNodes(output, plan);
   writeElements(output, plan);
 }
+
+bool writeRawBytes(QFile& file, const void* data, qint64 size)
+{
+  return file.write(static_cast<const char*>(data), size) == size;
+}
+
+bool writeTextLiteral(QFile& file, const char* text)
+{
+  return writeRawBytes(file, text, static_cast<qint64>(std::strlen(text)));
+}
+
+bool writeLeInt32(QFile& file, std::int32_t value)
+{
+  const qint32 le = qToLittleEndian<qint32>(value);
+  return writeRawBytes(file, &le, sizeof(le));
+}
+
+bool writeLeSize(QFile& file, std::uint64_t value)
+{
+  static_assert(sizeof(std::size_t) == sizeof(std::uint64_t),
+    "CCEDA targets 64-bit platforms for binary MSH 4.1 export");
+  const quint64 le = qToLittleEndian<quint64>(value);
+  return writeRawBytes(file, &le, sizeof(le));
+}
+
+bool writeLeDouble(QFile& file, double value)
+{
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  const quint64 le = qToLittleEndian<quint64>(bits);
+  return writeRawBytes(file, &le, sizeof(le));
+}
+
+bool writeBinaryBounds(QFile& file, const Bounds& bounds)
+{
+  return writeLeDouble(file, bounds.minimumX)
+    && writeLeDouble(file, bounds.minimumY)
+    && writeLeDouble(file, bounds.minimumZ)
+    && writeLeDouble(file, bounds.maximumX)
+    && writeLeDouble(file, bounds.maximumY)
+    && writeLeDouble(file, bounds.maximumZ);
+}
+
+bool writeMsh41Binary(QFile& file, const ExportPlan& plan)
+{
+  // Grammar: https://gmsh.info/doc/texinfo/gmsh.html#MSH-file-format
+  if (!writeTextLiteral(file, "$MeshFormat\n4.1 1 8\n")
+      || !writeLeInt32(file, 1)
+      || !writeTextLiteral(file, "\n$EndMeshFormat\n"))
+  {
+    return false;
+  }
+
+  // $PhysicalNames is always ASCII in MSH 4.1 even in binary files.
+  {
+    QByteArray physicalNamesBytes;
+    QTextStream physicalNamesStream(&physicalNamesBytes, QIODevice::WriteOnly);
+    physicalNamesStream.setEncoding(QStringConverter::Utf8);
+    physicalNamesStream.setGenerateByteOrderMark(false);
+    physicalNamesStream.setLocale(QLocale::c());
+    writePhysicalNames(physicalNamesStream, plan);
+    physicalNamesStream.flush();
+    if (physicalNamesStream.status() != QTextStream::Ok
+        || !writeRawBytes(file, physicalNamesBytes.constData(), physicalNamesBytes.size()))
+    {
+      return false;
+    }
+  }
+
+  // $Entities (binary)
+  std::map<domain::MeshRegionId, std::vector<int>> boundarySurfacesByRegion;
+  for (const ElementGroup& surface : plan.surfaces)
+  {
+    boundarySurfacesByRegion[surface.regionId].push_back(surface.entityTag);
+  }
+  if (!writeTextLiteral(file, "$Entities\n")
+      || !writeLeSize(file, 0)
+      || !writeLeSize(file, 0)
+      || !writeLeSize(file, plan.surfaces.size())
+      || !writeLeSize(file, plan.volumes.size()))
+  {
+    return false;
+  }
+  for (const ElementGroup& group : plan.surfaces)
+  {
+    if (!writeLeInt32(file, group.entityTag)
+        || !writeBinaryBounds(file, boundsFor(group, plan.nodesById))
+        || !writeLeSize(file, 1)
+        || !writeLeInt32(file, static_cast<std::int32_t>(group.regionId))
+        || !writeLeSize(file, 0))
+    {
+      return false;
+    }
+  }
+  for (const ElementGroup& group : plan.volumes)
+  {
+    const auto boundary = boundarySurfacesByRegion.find(group.regionId);
+    const std::size_t boundaryCount = boundary == boundarySurfacesByRegion.end()
+      ? 0 : boundary->second.size();
+    if (!writeLeInt32(file, group.entityTag)
+        || !writeBinaryBounds(file, boundsFor(group, plan.nodesById))
+        || !writeLeSize(file, 1)
+        || !writeLeInt32(file, static_cast<std::int32_t>(group.regionId))
+        || !writeLeSize(file, boundaryCount))
+    {
+      return false;
+    }
+    if (boundary != boundarySurfacesByRegion.end())
+    {
+      for (const int entityTag : boundary->second)
+      {
+        if (!writeLeInt32(file, entityTag))
+        {
+          return false;
+        }
+      }
+    }
+  }
+  if (!writeTextLiteral(file, "\n$EndEntities\n"))
+  {
+    return false;
+  }
+
+  // $Nodes (binary)
+  std::map<domain::MeshNodeId, NodeClassification> classifications;
+  const auto classify = [&](const std::vector<ElementGroup>& groups, int dimension)
+  {
+    for (const ElementGroup& group : groups)
+    {
+      for (const domain::MeshElement* element : group.elements)
+      {
+        const std::size_t nodeCount = dimension == 2 ? 3 : 4;
+        for (std::size_t index = 0; index < nodeCount; ++index)
+        {
+          classifications.try_emplace(
+            element->nodeIds.at(index),
+            NodeClassification{dimension, group.entityTag});
+        }
+      }
+    }
+  };
+  classify(plan.volumes, 3);
+  classify(plan.surfaces, 2);
+
+  const NodeClassification fallback{3, plan.volumes.front().entityTag};
+  std::map<NodeClassification, std::vector<const domain::MeshNode*>> nodeBlocks;
+  for (const domain::MeshNode* node : plan.nodes)
+  {
+    const auto found = classifications.find(node->id);
+    nodeBlocks[found == classifications.end() ? fallback : found->second]
+      .push_back(node);
+  }
+  if (!writeTextLiteral(file, "$Nodes\n")
+      || !writeLeSize(file, nodeBlocks.size())
+      || !writeLeSize(file, plan.nodes.size())
+      || !writeLeSize(file, plan.nodes.front()->id)
+      || !writeLeSize(file, plan.nodes.back()->id))
+  {
+    return false;
+  }
+  for (const auto& [classification, nodes] : nodeBlocks)
+  {
+    if (!writeLeInt32(file, classification.dimension)
+        || !writeLeInt32(file, classification.entityTag)
+        || !writeLeInt32(file, 0)
+        || !writeLeSize(file, nodes.size()))
+    {
+      return false;
+    }
+    for (const domain::MeshNode* node : nodes)
+    {
+      if (!writeLeSize(file, node->id))
+      {
+        return false;
+      }
+    }
+    for (const domain::MeshNode* node : nodes)
+    {
+      if (!writeLeDouble(file, node->x)
+          || !writeLeDouble(file, node->y)
+          || !writeLeDouble(file, node->z))
+      {
+        return false;
+      }
+    }
+  }
+  if (!writeTextLiteral(file, "\n$EndNodes\n"))
+  {
+    return false;
+  }
+
+  // $Elements (binary)
+  domain::MeshElementId minimumTag = std::numeric_limits<domain::MeshElementId>::max();
+  domain::MeshElementId maximumTag = 0;
+  std::uint64_t elementCount = 0;
+  const auto accumulate = [&](const std::vector<ElementGroup>& groups)
+  {
+    for (const ElementGroup& group : groups)
+    {
+      elementCount += group.elements.size();
+      minimumTag = std::min(minimumTag, group.elements.front()->id);
+      maximumTag = std::max(maximumTag, group.elements.back()->id);
+    }
+  };
+  accumulate(plan.surfaces);
+  accumulate(plan.volumes);
+
+  if (!writeTextLiteral(file, "$Elements\n")
+      || !writeLeSize(file, plan.surfaces.size() + plan.volumes.size())
+      || !writeLeSize(file, elementCount)
+      || !writeLeSize(file, minimumTag)
+      || !writeLeSize(file, maximumTag))
+  {
+    return false;
+  }
+  const auto writeBinaryGroup = [&](const ElementGroup& group, int dimension, int elementType)
+  {
+    if (!writeLeInt32(file, dimension)
+        || !writeLeInt32(file, group.entityTag)
+        || !writeLeInt32(file, elementType)
+        || !writeLeSize(file, group.elements.size()))
+    {
+      return false;
+    }
+    const std::size_t nodeCount = elementType == 2 ? 3 : 4;
+    for (const domain::MeshElement* element : group.elements)
+    {
+      if (!writeLeSize(file, element->id))
+      {
+        return false;
+      }
+      for (std::size_t index = 0; index < nodeCount; ++index)
+      {
+        if (!writeLeSize(file, element->nodeIds.at(index)))
+        {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  for (const ElementGroup& group : plan.surfaces)
+  {
+    if (!writeBinaryGroup(group, 2, 2))
+    {
+      return false;
+    }
+  }
+  for (const ElementGroup& group : plan.volumes)
+  {
+    if (!writeBinaryGroup(group, 3, 4))
+    {
+      return false;
+    }
+  }
+  return writeTextLiteral(file, "\n$EndElements\n");
+}
 }
 
 application::MeshExportStageResult GmshMsh41MeshExporter::writeStagedMesh(
@@ -399,10 +660,19 @@ application::MeshExportStageResult GmshMsh41MeshExporter::writeStagedMesh(
         "staging file cannot be created exclusively"};
     }
     stagingFileOwned = true;
-    QTextStream output(&file);
-    writeMsh41(output, plan);
-    output.flush();
-    if (output.status() != QTextStream::Ok || !file.flush())
+    bool writeOk = false;
+    if (settings.encoding == domain::MeshExportEncoding::Binary)
+    {
+      writeOk = writeMsh41Binary(file, plan) && file.flush();
+    }
+    else
+    {
+      QTextStream output(&file);
+      writeMsh41(output, plan);
+      output.flush();
+      writeOk = output.status() == QTextStream::Ok && file.flush();
+    }
+    if (!writeOk)
     {
       const bool removed = removeCreatedFile();
       return {MeshExportStageStatus::WriteFailed,

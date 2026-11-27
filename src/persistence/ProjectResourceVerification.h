@@ -48,6 +48,7 @@ struct ProjectResourceVerificationResult
   ProjectResourceVerificationError error = ProjectResourceVerificationError::None;
   QString subject; // Entry path or unsupported feature ID on failure.
   QStringList missingOptionalLogs; // Populated only on complete success.
+  QStringList damagedUndoSnapshots; // Populated only on complete success.
   [[nodiscard]] bool succeeded() const noexcept
   { return error == ProjectResourceVerificationError::None; }
 };

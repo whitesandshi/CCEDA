@@ -34,6 +34,9 @@ public:
   void setSettingsMismatch(bool mismatched);
   void showAppliedColoring(bool succeeded);
   [[nodiscard]] std::optional<visualization::MeshQualityColoringRequest> coloringRequest() const;
+  [[nodiscard]] mesh_quality::MeshQualityColoringSelection coloringSelection() const;
+  void applyColoringSelection(
+    const mesh_quality::MeshQualityColoringSelection& selection);
 
 signals:
   void coloringRequested(cceda::domain::MeshRevision meshRevision);

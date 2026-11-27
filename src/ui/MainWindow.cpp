@@ -252,6 +252,7 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
               && mesh && mesh->meshRevision == revision
               && mesh->sourceGeometryRevision == projectState_.geometryRevision())
             {
+              setProjectDirty(true);
               prepareCurrentMeshPresentation();
             }
           });
@@ -416,6 +417,11 @@ void MainWindow::createActions()
   viewMenu->addAction(geometryTransparentAction_);
   viewMenu->addSeparator();
   viewMenu->addAction(meshSurfaceAction_);
+  viewMenu->addSeparator();
+  QMenu* panelsMenu = viewMenu->addMenu(tr("Panels"));
+  if (modelDock_) { panelsMenu->addAction(modelDock_->toggleViewAction()); }
+  if (propertiesDock_) { panelsMenu->addAction(propertiesDock_->toggleViewAction()); }
+  if (outputDock_) { panelsMenu->addAction(outputDock_->toggleViewAction()); }
 
   QToolBar* toolbar = addToolBar(tr("Main"));
   toolbar->setObjectName("mainToolbar");
@@ -442,10 +448,10 @@ void MainWindow::createActions()
 void MainWindow::createDocks(
   std::shared_ptr<const geometry::IGeometryValidationService> validationService)
 {
-  QDockWidget* modelDock = new QDockWidget(tr("Model"), this);
-  modelDock->setObjectName("modelDock");
-  modelDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-  modelTree_ = new QTreeView(modelDock);
+  modelDock_ = new QDockWidget(tr("Model"), this);
+  modelDock_->setObjectName("modelDock");
+  modelDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+  modelTree_ = new QTreeView(modelDock_);
   modelTree_->setAccessibleName(tr("Assembly and geometry tree"));
   modelTree_->setAlternatingRowColors(true);
   modelTree_->setUniformRowHeights(true);
@@ -457,8 +463,8 @@ void MainWindow::createDocks(
   modelTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
   modelTree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   modelTree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-  modelDock->setWidget(modelTree_);
-  addDockWidget(Qt::LeftDockWidgetArea, modelDock);
+  modelDock_->setWidget(modelTree_);
+  addDockWidget(Qt::LeftDockWidgetArea, modelDock_);
 
   connect(modelTree_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
           [this](const QModelIndex& current) {
@@ -468,10 +474,10 @@ void MainWindow::createDocks(
             }
           });
 
-  QDockWidget* propertiesDock = new QDockWidget(tr("Properties"), this);
-  propertiesDock->setObjectName("propertiesDock");
-  propertiesDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-  properties_ = new QTableWidget(0, 2, propertiesDock);
+  propertiesDock_ = new QDockWidget(tr("Properties"), this);
+  propertiesDock_->setObjectName("propertiesDock");
+  propertiesDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+  properties_ = new QTableWidget(0, 2, propertiesDock_);
   properties_->setAccessibleName(tr("Selected geometry properties"));
   properties_->setHorizontalHeaderLabels({tr("Property"), tr("Value")});
   properties_->verticalHeader()->hide();
@@ -479,13 +485,13 @@ void MainWindow::createDocks(
   properties_->setSelectionMode(QAbstractItemView::NoSelection);
   properties_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   properties_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-  propertiesDock->setWidget(properties_);
-  addDockWidget(Qt::RightDockWidgetArea, propertiesDock);
+  propertiesDock_->setWidget(properties_);
+  addDockWidget(Qt::RightDockWidgetArea, propertiesDock_);
 
-  QDockWidget* outputDock = new QDockWidget(tr("Output"), this);
-  outputDock->setObjectName("outputDock");
-  outputDock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
-  outputTabs_ = new QTabWidget(outputDock);
+  outputDock_ = new QDockWidget(tr("Output"), this);
+  outputDock_->setObjectName("outputDock");
+  outputDock_->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
+  outputTabs_ = new QTabWidget(outputDock_);
   geometryValidationPanel_ = new GeometryValidationPanel(std::move(validationService), outputTabs_);
   connect(geometryValidationPanel_, &GeometryValidationPanel::solidActivated,
           this, &MainWindow::locateSolid);
@@ -506,10 +512,10 @@ void MainWindow::createDocks(
   outputTabs_->addTab(meshingPanel_, tr("Tasks"));
   outputTabs_->addTab(qualityPanel_, tr("Quality"));
   outputTabs_->addTab(log_, tr("Log"));
-  outputDock->setWidget(outputTabs_);
-  addDockWidget(Qt::BottomDockWidgetArea, outputDock);
-  resizeDocks({modelDock, propertiesDock}, {300, 300}, Qt::Horizontal);
-  resizeDocks({outputDock}, {180}, Qt::Vertical);
+  outputDock_->setWidget(outputTabs_);
+  addDockWidget(Qt::BottomDockWidgetArea, outputDock_);
+  resizeDocks({modelDock_, propertiesDock_}, {300, 300}, Qt::Horizontal);
+  resizeDocks({outputDock_}, {180}, Qt::Vertical);
 }
 
 void MainWindow::openStepDialog()

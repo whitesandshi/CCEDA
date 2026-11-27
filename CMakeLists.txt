@@ -41,7 +41,8 @@ add_library(cceda_domain STATIC
     src/domain/MeshGenerationSettings.h
     src/domain/MeshOptimizationSettings.h
     src/domain/MeshTaskHistory.h
-    src/domain/MeshingResourceLimits.h)
+    src/domain/MeshingResourceLimits.h
+    src/domain/MeshingValidationGate.h)
 target_include_directories(cceda_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 add_library(cceda_mesh_quality STATIC
@@ -125,7 +126,9 @@ target_link_libraries(cceda_mesh_quality_json
 
 add_library(cceda_project_quality STATIC
     src/persistence/ProjectMeshQuality.cpp
-    src/persistence/ProjectMeshQuality.h)
+    src/persistence/ProjectMeshQuality.h
+    src/persistence/QualityColoringJson.cpp
+    src/persistence/QualityColoringJson.h)
 target_link_libraries(cceda_project_quality PUBLIC cceda_mesh_quality_json)
 
 add_library(cceda_meshing_protocol STATIC
@@ -468,6 +471,12 @@ if(BUILD_TESTING)
     add_test(NAME domain.mesh_optimization_settings
         COMMAND cceda_mesh_optimization_settings_tests)
 
+    add_executable(cceda_meshing_validation_gate_tests
+        tests/MeshingValidationGateTests.cpp)
+    target_link_libraries(cceda_meshing_validation_gate_tests PRIVATE cceda_domain)
+    add_test(NAME domain.meshing_validation_gate
+        COMMAND cceda_meshing_validation_gate_tests)
+
     add_executable(cceda_mesh_exporter_contract_tests
         tests/MeshExporterContractTests.cpp)
     target_link_libraries(cceda_mesh_exporter_contract_tests PRIVATE
@@ -522,6 +531,10 @@ if(BUILD_TESTING)
     add_executable(cceda_project_quality_tests tests/ProjectMeshQualityTests.cpp)
     target_link_libraries(cceda_project_quality_tests PRIVATE cceda_project_quality cceda_mesh_codec)
     add_test(NAME persistence.mesh_quality COMMAND cceda_project_quality_tests)
+
+    add_executable(cceda_quality_coloring_json_tests tests/QualityColoringJsonTests.cpp)
+    target_link_libraries(cceda_quality_coloring_json_tests PRIVATE cceda_project_quality)
+    add_test(NAME persistence.quality_coloring_json COMMAND cceda_quality_coloring_json_tests)
 
     add_executable(cceda_project_manifest_tests tests/ProjectManifestJsonTests.cpp)
     target_link_libraries(cceda_project_manifest_tests PRIVATE cceda_project_settings)

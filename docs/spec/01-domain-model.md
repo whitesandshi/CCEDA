@@ -208,9 +208,9 @@ MUST NOT interpret a policy ID as executable text or construct commands from it.
 
 ### 8.1 Initial Gmsh Exporter Capability
 
-The initial concrete exporter supports exactly the explicit combination
-`MSH 4.1`, `Ascii`, and region policy `physical-groups`. This support matrix is
-an adapter capability, not a product default. Every other structurally valid
+The concrete exporter supports the explicit combinations `MSH 4.1`, `Ascii` or
+`Binary`, and region policy `physical-groups`. This support matrix is an
+adapter capability, not a product default. Every other structurally valid
 combination returns `UnsupportedSettings` without creating a staging file.
 
 The writer preserves positive neutral node and element IDs as MSH tags. It

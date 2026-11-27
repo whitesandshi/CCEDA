@@ -169,6 +169,21 @@
         <translation>已保存的网格任务历史记录无效。</translation>
     </message>
     <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="804"/>
+        <source>The mesh quality coloring settings are invalid.</source>
+        <translation>网格质量着色设置无效。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="1028"/>
+        <source>The stored mesh quality coloring settings could not be read.</source>
+        <translation>无法读取已保存的网格质量着色设置。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="1031"/>
+        <source>The stored mesh quality coloring settings are invalid.</source>
+        <translation>已保存的网格质量着色设置无效。</translation>
+    </message>
+    <message>
         <location filename="../src/persistence/ProjectPackage.cpp" line="966"/>
         <source>The stored geometry validation report is invalid.</source>
         <translation>已保存的几何验证报告无效。</translation>
@@ -1604,6 +1619,77 @@ This operation may change B-Rep topology, assign a new geometry revision, and ma
         <location filename="../src/ui/MainWindowProject.cpp" line="323"/>
         <source>Scale warning: %1</source>
         <translation>比例警告：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="420"/>
+        <source>Panels</source>
+        <translation>面板</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="98"/>
+        <source>Gmsh MSH 4.1 ASCII (*.msh)</source>
+        <translation>Gmsh MSH 4.1 ASCII (*.msh)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="99"/>
+        <source>Gmsh MSH 4.1 Binary (*.msh)</source>
+        <translation>Gmsh MSH 4.1 二进制 (*.msh)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="103"/>
+        <source>All files (*.*)</source>
+        <translation>所有文件 (*.*)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowProject.cpp" line="281"/>
+        <source>Geometry undo snapshot damaged or missing (affected undo steps disabled): %1</source>
+        <translation>几何撤销快照已损坏或缺失（已禁用受影响的撤销步骤）：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="44"/>
+        <source>Geometry validation reported a fatal issue. Repair the geometry before meshing.</source>
+        <translation>几何验证报告了致命问题。请在划分网格前修复几何。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="46"/>
+        <source>MESH_GEOMETRY_FATAL_ERROR: %1</source>
+        <translation>MESH_GEOMETRY_FATAL_ERROR：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="51"/>
+        <source>Conformal multi-region meshing is blocked by %1 geometry error(s). Repair the issues or switch to independent-Solid mode.</source>
+        <translation>共形多区域网格划分被 %1 个几何错误阻止。请修复这些问题，或切换为独立实体模式。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="54"/>
+        <source>MESH_CONFORMAL_BLOCKED_BY_ERRORS: %1</source>
+        <translation>MESH_CONFORMAL_BLOCKED_BY_ERRORS：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="60"/>
+        <source>No valid, unblocked meshable solids remain for meshing.</source>
+        <translation>没有剩余有效且未被阻止的可划分实体。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="72"/>
+        <source>Skip Blocked Solids?</source>
+        <translation>跳过被阻止的实体？</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="73"/>
+        <source>Geometry validation blocked %1 target(s):
+%2
+
+Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode?</source>
+        <translation>几何验证阻止了 %1 个目标：
+%2
+
+是否跳过被阻止的实体，并在独立模式下对其余 %3 个有效实体进行网格划分？</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshing.cpp" line="81"/>
+        <source>Meshing cancelled before skipping blocked solids</source>
+        <translation>在跳过被阻止的实体之前已取消网格划分</translation>
     </message>
 </context>
 <context>

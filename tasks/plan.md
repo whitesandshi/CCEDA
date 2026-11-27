@@ -335,6 +335,29 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Add `THIRD_PARTY_NOTICES.md` (`LIC-005`) and deploy it beside `CCEDA.exe` in `CMakeLists.txt`.
 - [x] Update `translations/cceda_zh_CN.ts`, specs, `README.md`, and run Release x64 build and full verification.
 
+### Phase 35: Persisted Mesh Quality Coloring Policy
+
+- [x] Add dependency-free `MeshQualityColoringSelection`, `parseStableMetricId`, and `isValidColoringSelection` in `cceda_mesh_quality`.
+- [x] Add strict bounded `QualityColoringJson` (`cceda.mesh-quality-coloring/0.1`, 16 KiB limit, nesting depth 4) codec with dedicated tests (`persistence.quality_coloring_json`).
+- [x] Persist optional `mesh/quality-coloring.json` in `ProjectPackage` and restore active coloring selections and thresholds in `QualityInspectionPanel` and `MainWindowProject.cpp`.
+
+### Phase 36: Graceful Undo-Snapshot Recovery
+
+- [x] Allow damaged or missing `geometry/snapshots/*.xbf` (`undo-snapshot`) entries in `ProjectResourceVerification` and `ProjectZipReader` to report recovery warnings while keeping saves strict.
+- [x] Retain the maximal contiguous intact undo/redo window around `currentIndex` in `ProjectPackage`, disabling affected undo steps without preventing current `geometry/model.xbf` load.
+- [x] Verify damaged/missing undo-snapshot recovery in `persistence.project_resources` and `persistence.project_package`.
+
+### Phase 37: Binary MSH 4.1 Mesh Export And Workbench Selection
+
+- [x] Extend `GmshMsh41MeshExporter` to stream deterministic little-endian Binary MSH 4.1 (`4.1/Binary/physical-groups`) alongside ASCII MSH 4.1, verified via Gmsh executable readback and conversion.
+- [x] Expose ASCII and Binary MSH 4.1 format selection in the workbench export dialog (`MainWindowMeshExport.cpp`).
+
+### Phase 38: Validation-Gated Meshing Policy And Dock Panel Toggles
+
+- [x] Add dependency-free `MeshingValidationGate.h` enforcing `Fatal` and conformal `Error` blocking plus explicit confirmation before skipping blocked Solids in independent mode (`domain.meshing_validation_gate`).
+- [x] Wire validation gating into `MainWindowMeshing.cpp` and add `View -> Panels` dock visibility toggle actions in `MainWindow.cpp` (`UI-003`).
+- [x] Update `translations/cceda_zh_CN.ts`, specs, and run full Release x64 build and test suite.
+
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |

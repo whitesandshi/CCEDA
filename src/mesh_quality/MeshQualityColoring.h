@@ -17,6 +17,43 @@ struct MeshQualityThresholds
 {
   double warningBoundary = 0.0;
   double criticalBoundary = 0.0;
+
+  [[nodiscard]] bool operator==(const MeshQualityThresholds& other) const noexcept
+  {
+    return warningBoundary == other.warningBoundary
+      && criticalBoundary == other.criticalBoundary;
+  }
+
+  [[nodiscard]] bool operator!=(const MeshQualityThresholds& other) const noexcept
+  {
+    return !(*this == other);
+  }
+};
+
+struct MeshQualityColoringSelection
+{
+  std::optional<MeshQualityMetric> metric;
+  std::string presetId;
+  std::optional<MeshQualityThresholds> customThresholds;
+
+  [[nodiscard]] bool isUniform() const noexcept
+  {
+    return !metric.has_value();
+  }
+
+  [[nodiscard]] bool operator==(
+    const MeshQualityColoringSelection& other) const noexcept
+  {
+    return metric == other.metric
+      && presetId == other.presetId
+      && customThresholds == other.customThresholds;
+  }
+
+  [[nodiscard]] bool operator!=(
+    const MeshQualityColoringSelection& other) const noexcept
+  {
+    return !(*this == other);
+  }
 };
 
 struct MeshQualityThresholdEntry
@@ -80,4 +117,10 @@ findApprovedThresholdProfile(std::string_view id);
   const MeshQualityThresholdProfile& profile) noexcept;
 
 [[nodiscard]] MeshQualityColor colorForBand(MeshQualityBand band) noexcept;
+
+[[nodiscard]] std::optional<MeshQualityMetric> parseStableMetricId(
+  std::string_view id) noexcept;
+
+[[nodiscard]] bool isValidColoringSelection(
+  const MeshQualityColoringSelection& selection) noexcept;
 }

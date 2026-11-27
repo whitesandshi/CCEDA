@@ -195,6 +195,94 @@ QualityInspectionPanel::coloringRequest() const
     ? std::optional<visualization::MeshQualityColoringRequest>(request) : std::nullopt;
 }
 
+mesh_quality::MeshQualityColoringSelection
+QualityInspectionPanel::coloringSelection() const
+{
+  const int selected = coloringMetric_->currentData().toInt();
+  if (selected < 0)
+  {
+    return {};
+  }
+  mesh_quality::MeshQualityColoringSelection selection;
+  selection.metric = static_cast<mesh_quality::MeshQualityMetric>(selected);
+  const auto direction = mesh_quality::metricDirection(*selection.metric);
+  if (direction == mesh_quality::MeshQualityDirection::TrueRequired
+      || direction == mesh_quality::MeshQualityDirection::PositiveRequired)
+  {
+    return selection;
+  }
+  const QString selectedPreset = coloringPreset_->currentData().toString();
+  if (!selectedPreset.isEmpty())
+  {
+    selection.presetId = selectedPreset.toStdString();
+    return mesh_quality::isValidColoringSelection(selection)
+      ? selection : mesh_quality::MeshQualityColoringSelection{};
+  }
+  bool warningOk = false;
+  bool criticalOk = false;
+  const double warning = warningBoundary_->text().toDouble(&warningOk);
+  const double critical = criticalBoundary_->text().toDouble(&criticalOk);
+  if (!warningOk || !criticalOk)
+  {
+    return {};
+  }
+  selection.customThresholds = mesh_quality::MeshQualityThresholds{warning, critical};
+  return mesh_quality::isValidColoringSelection(selection)
+    ? selection : mesh_quality::MeshQualityColoringSelection{};
+}
+
+void QualityInspectionPanel::applyColoringSelection(
+  const mesh_quality::MeshQualityColoringSelection& selection)
+{
+  if (!mesh_quality::isValidColoringSelection(selection))
+  {
+    return;
+  }
+  const QSignalBlocker metricBlocker(coloringMetric_);
+  const QSignalBlocker presetBlocker(coloringPreset_);
+  const QSignalBlocker warningBlocker(warningBoundary_);
+  const QSignalBlocker criticalBlocker(criticalBoundary_);
+
+  if (!selection.metric.has_value())
+  {
+    coloringMetric_->setCurrentIndex(0);
+    coloringPreset_->setCurrentIndex(0);
+    warningBoundary_->clear();
+    criticalBoundary_->clear();
+    updateColoringControls();
+    return;
+  }
+
+  const int metricIndex = coloringMetric_->findData(static_cast<int>(*selection.metric));
+  if (metricIndex < 0)
+  {
+    return;
+  }
+  coloringMetric_->setCurrentIndex(metricIndex);
+
+  if (!selection.presetId.empty())
+  {
+    const int presetIndex = coloringPreset_->findData(
+      QString::fromStdString(selection.presetId));
+    coloringPreset_->setCurrentIndex(presetIndex >= 0 ? presetIndex : 0);
+    updateColoringThresholdFields();
+  }
+  else
+  {
+    coloringPreset_->setCurrentIndex(0);
+    warningBoundary_->clear();
+    criticalBoundary_->clear();
+    if (selection.customThresholds.has_value())
+    {
+      warningBoundary_->setText(
+        QString::number(selection.customThresholds->warningBoundary, 'g', 15));
+      criticalBoundary_->setText(
+        QString::number(selection.customThresholds->criticalBoundary, 'g', 15));
+    }
+  }
+  updateColoringControls();
+}
+
 void QualityInspectionPanel::setColoringAvailable(bool available)
 {
   coloringAvailable_ = available && meshRevision_ > 0;

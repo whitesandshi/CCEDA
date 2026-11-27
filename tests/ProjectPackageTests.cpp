@@ -180,8 +180,11 @@ int main(int argc, char** argv)
     domain::appendMeshJobSummary(taskHistory, std::move(recordedJob));
 
     const auto identity = newProjectIdentity();
+    mesh_quality::MeshQualityColoringSelection coloring;
+    coloring.metric = mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian;
+    coloring.presetId = "volume-balanced/1";
     const auto snapshot = ProjectSaveSnapshot::capture(state, identity, imported.source, settings,
-      {}, {}, std::nullopt, taskHistory);
+      {}, {}, std::nullopt, taskHistory, coloring);
     require(bool(snapshot), "capture on owner thread");
     const auto path = temp.filePath("Roundtrip.cceda");
     auto result = saveProjectPackage(path, *snapshot, geometry, "CCEDA/test");
@@ -208,10 +211,13 @@ int main(int argc, char** argv)
       && project.taskHistory.entries.front().resultingMeshRevision == 2
       && project.taskHistory.entries.front().settingsDigest == computeMeshSettingsDigest(settings),
       "mesh task history round-trips in mesh/task-history.json");
+    require(project.qualityColoring == coloring,
+      "mesh quality coloring policy round-trips in mesh/quality-coloring.json");
 
     auto updatedSettings = settings;
     updatedSettings.resourceLimits.maximumElapsedMilliseconds = 250864;
-    const auto replacement = ProjectSaveSnapshot::capture(state, identity, imported.source, updatedSettings);
+    const auto replacement = ProjectSaveSnapshot::capture(state, identity, imported.source,
+      updatedSettings, {}, {}, std::nullopt, {}, coloring);
     require(bool(replacement), "capture changed settings for replacement");
     auto locked = ProjectZipReader::open(path, packageOptions());
     require(locked.succeeded(), "target can be held read-only");
@@ -326,6 +332,56 @@ int main(int argc, char** argv)
     require(undoAfterReopen.status == domain::HealingOperationStatus::Succeeded
       && undoAfterReopen.document && undoAfterReopen.document->solidCount == 2,
       "undo works after reopening saved package without external STEP");
+
+    // Damaged/missing undo snapshot disables affected undo steps without blocking current geometry load.
+    {
+      const auto damagedUndoPath = temp.filePath("DamagedUndo.cceda");
+      auto source = ProjectZipReader::open(healedPackagePath, packageOptions());
+      require(source.succeeded(), "read valid healed package for undo damage test");
+      auto manifest = source.archive->manifest();
+      QString removedSnapshot;
+      QHash<QString, QByteArray> payloads;
+      QList<ProjectManifestEntry> keptEntries;
+      for (const auto& entry : manifest.entries)
+      {
+        auto input = source.archive->openResource(entry.path);
+        auto bytes = input.device->readAll();
+        if (entry.role == "undo-snapshot" && removedSnapshot.isEmpty())
+        {
+          removedSnapshot = entry.path;
+          continue;
+        }
+        keptEntries.push_back(entry);
+        payloads.insert(entry.path, std::move(bytes));
+      }
+      require(!removedSnapshot.isEmpty(), "found undo snapshot entry to remove");
+      manifest.entries = std::move(keptEntries);
+      const auto wroteDamaged = writeNewProjectZip(damagedUndoPath, manifest, [&payloads](const QString& name) {
+        auto buffer = std::make_unique<QBuffer>();
+        buffer->setData(payloads.value(name));
+        buffer->open(QIODevice::ReadOnly);
+        return ProjectResourceOpenResult{std::move(buffer)};
+      }, packageOptions());
+      require(wroteDamaged.succeeded(), "write archive with missing undo snapshot");
+      const auto openedDamaged = openProjectPackage(damagedUndoPath, geometry);
+      require(openedDamaged.project
+        && openedDamaged.project->geometry
+        && openedDamaged.project->geometry->document.solidCount == 2
+        && !openedDamaged.project->healingHistory.canUndo()
+        && openedDamaged.project->healingSnapshots.empty()
+        && openedDamaged.project->damagedUndoSnapshots.contains(removedSnapshot),
+        "missing undo snapshot disables affected undo step while loading current geometry");
+    }
+
+    // Invalid quality coloring JSON is rejected on open.
+    {
+      const auto badColoringPath = temp.filePath("BadColoring.cceda");
+      replacePayload(path, badColoringPath, "mesh/quality-coloring.json", [](const auto&) {
+        return QByteArray(R"({"schema":{"name":"cceda.mesh-quality-coloring","major":0,"minor":1},"metric":"invalid","presetId":"","hasCustomThresholds":false,"customThresholds":null})");
+      });
+      require(!openProjectPackage(badColoringPath, geometry).project,
+        "invalid persisted quality coloring is rejected on open");
+    }
     return 0;
   }
   catch (const std::exception& failure)

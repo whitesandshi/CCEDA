@@ -245,5 +245,32 @@ int main()
       opened ? ProjectResourceOpenError::None : ProjectResourceOpenError::ReadFailed};
   });
   expect(disk.succeeded(), "real binary file streams verify across multiple buffer boundaries");
+
+  // Damaged or missing undo snapshots disable affected undo steps instead of failing open.
+  Fixture undoFixture;
+  undoFixture.resources.insert("geometry/snapshots/op-1.xbf", "snapshot-before");
+  undoFixture.refresh();
+  for (auto& entry : undoFixture.manifest.entries)
+  {
+    if (entry.path == "geometry/snapshots/op-1.xbf") { entry.role = "undo-snapshot"; }
+  }
+  undoFixture.resources["geometry/snapshots/op-1.xbf"][0] = 'X';
+  const auto damagedHash = undoFixture.verify();
+  expect(damagedHash.succeeded()
+      && damagedHash.damagedUndoSnapshots == QStringList{"geometry/snapshots/op-1.xbf"},
+    "hash-corrupted undo snapshot succeeds with warning");
+  undoFixture.resources.remove("geometry/snapshots/op-1.xbf");
+  const auto missingSnap = undoFixture.verify();
+  expect(missingSnap.succeeded()
+      && missingSnap.damagedUndoSnapshots == QStringList{"geometry/snapshots/op-1.xbf"},
+    "missing undo snapshot succeeds with warning");
+  const auto unreadableSnap = verifyProjectResources(undoFixture.manifest, [&](const QString& path) {
+    if (path == "geometry/snapshots/op-1.xbf")
+    { return ProjectResourceOpenResult{{}, ProjectResourceOpenError::ReadFailed}; }
+    return undoFixture.open(path);
+  });
+  expect(unreadableSnap.succeeded()
+      && unreadableSnap.damagedUndoSnapshots == QStringList{"geometry/snapshots/op-1.xbf"},
+    "unreadable undo snapshot succeeds with warning");
   return failures == 0 ? 0 : 1;
 }

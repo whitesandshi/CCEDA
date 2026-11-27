@@ -183,16 +183,61 @@ int main(int argc, char* argv[])
       && readFile(existingFile) == "sentinel",
     "an existing staging file is rejected without truncation");
 
-  domain::MeshExportSettings unsupported = settings;
-  unsupported.encoding = domain::MeshExportEncoding::Binary;
-  const QString unsupportedFile = temporaryDirectory.filePath("binary.msh.stage");
-  expect(exporter.writeStagedMesh(
-      mesh, unsupported, pathFromQString(unsupportedFile)).status
-      == MeshExportStageStatus::UnsupportedSettings
-      && !QFile::exists(unsupportedFile),
-    "binary output fails closed without creating a file");
+  // Binary MSH 4.1 export and Gmsh readback verification
+  {
+    domain::MeshExportSettings binarySettings = settings;
+    binarySettings.encoding = domain::MeshExportEncoding::Binary;
+    const QString binaryFile = temporaryDirectory.filePath("binary.stage.msh");
+    const auto binaryResult = exporter.writeStagedMesh(
+      mesh, binarySettings, pathFromQString(binaryFile));
+    expect(binaryResult.succeeded() && binaryResult.stagingFileOwned,
+      "binary MSH 4.1 settings write a staged file");
 
-  unsupported = settings;
+    const std::string binaryBytes = readFile(binaryFile);
+    expect(binaryBytes.find("$MeshFormat\n4.1 1 8\n") == 0
+        && binaryBytes.find("2 10 \"region-10-surface\"") != std::string::npos
+        && binaryBytes.find("3 20 \"region-20-volume\"") != std::string::npos,
+      "binary MSH 4.1 header and ASCII physical names are present");
+
+    const QString repeatBinaryFile = temporaryDirectory.filePath("binary.repeat.msh");
+    expect(exporter.writeStagedMesh(
+        mesh, binarySettings, pathFromQString(repeatBinaryFile)).succeeded()
+        && readFile(repeatBinaryFile) == binaryBytes,
+      "binary MSH 4.1 output is byte-for-byte deterministic");
+
+    QProcess gmshBinaryCheck;
+    gmshBinaryCheck.start(QString::fromLocal8Bit(argv[1]), {binaryFile, "-check"});
+    expect(gmshBinaryCheck.waitForStarted(5000) && gmshBinaryCheck.waitForFinished(15000)
+        && gmshBinaryCheck.exitStatus() == QProcess::NormalExit
+        && gmshBinaryCheck.exitCode() == 0,
+      "the configured Gmsh executable validates the binary MSH 4.1 file");
+
+    const QString convertedAscii = temporaryDirectory.filePath("binary_roundtrip.msh");
+    QProcess gmshConvert;
+    gmshConvert.start(QString::fromLocal8Bit(argv[1]),
+      {binaryFile, "-format", "msh41", "-string", "Mesh.Binary=0;", "-o", convertedAscii, "-save"});
+    expect(gmshConvert.waitForStarted(5000) && gmshConvert.waitForFinished(15000)
+        && gmshConvert.exitStatus() == QProcess::NormalExit
+        && gmshConvert.exitCode() == 0,
+      "Gmsh converts the binary MSH 4.1 file back to ASCII MSH 4.1");
+    const std::string convertedContents = readFile(convertedAscii);
+    std::istringstream binaryRoundtripStream(convertedContents);
+    const meshing::GmshMsh41ReadResult binaryDecoded = meshing::readGmshMsh41(
+      binaryRoundtripStream,
+      {mesh.sourceGeometryRevision, mesh.creationTimeUtc, mesh.backendVersion,
+        mesh.conformity},
+      expectedMapping(),
+      {1024 * 1024, 4096, 100, 100, 100});
+    expect(binaryDecoded.succeeded()
+        && binaryDecoded.mesh->nodes.size() == mesh.nodes.size()
+        && binaryDecoded.mesh->elements.size() == mesh.elements.size()
+        && binaryDecoded.mesh->regions.size() == mesh.regions.size()
+        && convertedContents.find("2 10 \"region-10-surface\"") != std::string::npos
+        && convertedContents.find("3 20 \"region-20-volume\"") != std::string::npos,
+      "Gmsh roundtrip preserves nodes, elements, and region physical groups from binary MSH 4.1");
+  }
+
+  domain::MeshExportSettings unsupported = settings;
   unsupported.formatVersion = domain::MeshExportFormatVersion{4, 0};
   expect(exporter.writeStagedMesh(
       mesh, unsupported,

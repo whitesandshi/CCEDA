@@ -18,6 +18,7 @@
 
 class QAction;
 class QCloseEvent;
+class QDockWidget;
 class QPlainTextEdit;
 class QProgressDialog;
 class QStandardItemModel;
@@ -144,6 +145,9 @@ private:
   std::unique_ptr<QTemporaryDir> snapshotDirectory_;
 
   OccViewportWidget* viewport_ = nullptr;
+  QDockWidget* modelDock_ = nullptr;
+  QDockWidget* propertiesDock_ = nullptr;
+  QDockWidget* outputDock_ = nullptr;
   QTreeView* modelTree_ = nullptr;
   QStandardItemModel* model_ = nullptr;
   QTableWidget* properties_ = nullptr;

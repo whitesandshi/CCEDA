@@ -69,6 +69,7 @@ struct ProjectZipState
   QHash<QString, mz_uint> indexes;
   ProjectManifest manifest;
   QStringList missingLogs;
+  QStringList damagedUndoSnapshots;
   std::uint64_t writeLimit = 0;
 
   ProjectZipState()
@@ -360,6 +361,7 @@ ProjectZipResult inspectDirectory(State& state, const ProjectZipOptions& options
 ProjectZipReader::ProjectZipReader(std::shared_ptr<State> state) : state_(std::move(state)) {}
 const ProjectManifest& ProjectZipReader::manifest() const noexcept { return state_->manifest; }
 const QStringList& ProjectZipReader::missingOptionalLogs() const noexcept { return state_->missingLogs; }
+const QStringList& ProjectZipReader::damagedUndoSnapshots() const noexcept { return state_->damagedUndoSnapshots; }
 ProjectResourceOpenResult ProjectZipReader::openResource(const QString& path) const
 { return resource(state_, path); }
 
@@ -417,6 +419,7 @@ ProjectZipOpenResult ProjectZipReader::openInternal(
   if (!verified.succeeded())
   { return {{}, {Error::ResourceVerificationFailed, verified.subject, verified.error}}; }
   state->missingLogs = verified.missingOptionalLogs;
+  state->damagedUndoSnapshots = verified.damagedUndoSnapshots;
   return {std::shared_ptr<ProjectZipReader>(new ProjectZipReader(state)), {}};
 }
 
@@ -458,9 +461,11 @@ ProjectZipResult ProjectZipReader::writeInternal(const QString& stagingPath, con
   const auto verified = verifyProjectResources(manifest, openResource, options.resources);
   if (!verified.succeeded())
   { return {Error::ResourceVerificationFailed, verified.subject, verified.error}; }
-  // Saving requires all declared resources, including optional logs.
+  // Saving requires all declared resources, including optional logs and undo snapshots.
   if (!verified.missingOptionalLogs.isEmpty())
   { return {Error::WriteFailed, verified.missingOptionalLogs.front()}; }
+  if (!verified.damagedUndoSnapshots.isEmpty())
+  { return {Error::WriteFailed, verified.damagedUndoSnapshots.front()}; }
   for (const auto& entry : manifest.entries)
   { if (entry.path.toUtf8().size() >= MZ_ZIP_MAX_ARCHIVE_FILENAME_SIZE) { return {Error::UnsafeEntry, entry.path}; } }
   State state;
@@ -510,6 +515,8 @@ ProjectZipResult ProjectZipReader::writeInternal(const QString& stagingPath, con
   {
     const auto reopened = openInternal(stagingPath, options, true);
     if (!reopened.succeeded()) { return reopened.status; }
+    if (!reopened.archive->damagedUndoSnapshots().isEmpty())
+    { return {Error::WriteFailed, reopened.archive->damagedUndoSnapshots().front()}; }
   }
   if (!finalPath.isEmpty())
   {

@@ -161,7 +161,9 @@ bool MainWindow::startProjectSave(bool saveAs)
                     : std::vector<geometry::HealingUndoSnapshot>{},
     geometryValidationPanel_ ? geometryValidationPanel_->latestReport()
                              : std::nullopt,
-    meshTaskHistory_);
+    meshTaskHistory_,
+    qualityPanel_ ? qualityPanel_->coloringSelection()
+                  : mesh_quality::MeshQualityColoringSelection{});
   if (!snapshot)
   {
     QMessageBox::warning(this, tr("Project Save Failed"), tr("Could not capture the current project."));
@@ -274,12 +276,21 @@ void MainWindow::projectOpened()
   {
     appendLog(tr("Optional project log missing: %1").arg(log));
   }
+  for (const auto& snapshotPath : project.damagedUndoSnapshots)
+  {
+    appendLog(tr("Geometry undo snapshot damaged or missing (affected undo steps disabled): %1")
+      .arg(snapshotPath));
+  }
   statusBar()->showMessage(tr("Project opened"));
   if (project.mesh && project.quality)
   {
     committedMeshSettings_ = project.settings;
     meshingPanel_->showRestoredMesh(*project.mesh, *project.quality);
     displayAcceptedQuality(std::move(project.quality));
+    if (!project.qualityColoring.isUniform())
+    {
+      qualityPanel_->applyColoringSelection(project.qualityColoring);
+    }
     updateSettingsMismatchMarkers();
     prepareCurrentMeshPresentation();
   }

@@ -5,6 +5,7 @@
 #include "persistence/MeshTaskHistoryJson.h"
 #include "persistence/ProjectMeshQuality.h"
 #include "persistence/ProjectZipArchive.h"
+#include "persistence/QualityColoringJson.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -15,6 +16,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
 
@@ -39,6 +41,7 @@ constexpr auto SourcePath = "source/original.step";
 constexpr auto XcafPath = "geometry/model.xbf";
 constexpr auto MeshPath = "mesh/current.meshbin";
 constexpr auto QualityPath = "mesh/quality.json";
+constexpr auto QualityColoringPath = "mesh/quality-coloring.json";
 constexpr auto TaskHistoryPath = "mesh/task-history.json";
 constexpr auto PackageFeature = "project-snapshot-0.1";
 constexpr auto EmptyHealingHistory = R"({"operations":[],"schema":"cceda.healing-history/0.1"})";
@@ -734,7 +737,8 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   domain::HealingHistory healingHistory,
   std::vector<geometry::HealingUndoSnapshot> healingSnapshots,
   std::optional<domain::GeometryValidationReport> validationReport,
-  domain::MeshTaskHistory taskHistory)
+  domain::MeshTaskHistory taskHistory,
+  mesh_quality::MeshQualityColoringSelection qualityColoring)
 {
   if (!state.isOwnerThread() || ((state.geometryRevision() > 0) != bool(source.workspace)))
   { return {}; }
@@ -749,6 +753,7 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   snapshot.healingSnapshots_ = std::move(healingSnapshots);
   snapshot.validationReport_ = std::move(validationReport);
   snapshot.taskHistory_ = std::move(taskHistory);
+  snapshot.qualityColoring_ = std::move(qualityColoring);
   return snapshot;
 }
 
@@ -792,6 +797,13 @@ QString saveProjectPackage(const QString& path, const ProjectSaveSnapshot& snaps
     if (!taskHistory.succeeded())
     { return QObject::tr("The meshing task history is invalid or exceeds limits."); }
     addBytes(TaskHistoryPath, "task-history", taskHistory.bytes);
+  }
+  if (!snapshot.qualityColoring_.isUniform())
+  {
+    const auto coloring = writeQualityColoringJson(snapshot.qualityColoring_);
+    if (!coloring.succeeded())
+    { return QObject::tr("The mesh quality coloring settings are invalid."); }
+    addBytes(QualityColoringPath, "quality-coloring", coloring.bytes);
   }
   const auto historyBytes = encodeHealingHistoryJson(snapshot.healingHistory_);
   if (!historyBytes) { return QObject::tr("The geometry healing history is invalid."); }
@@ -928,7 +940,7 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   { return {{}, QObject::tr("The project metadata, revisions, or settings are invalid.")}; }
 
   constexpr std::array supportedPaths{ProjectPath, HistoryPath, ReportPath, SettingsPath,
-    TaskHistoryPath, SourcePath, XcafPath, MeshPath, QualityPath};
+    TaskHistoryPath, QualityColoringPath, SourcePath, XcafPath, MeshPath, QualityPath};
   for (const auto& entry : manifest.entries)
   {
     const bool isUndoSnapshot = entry.role == "undo-snapshot"
@@ -944,18 +956,46 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   project.identity = {manifest.projectId, manifest.createdAt};
   project.settings = *settings.settings;
   project.lastMeshRevision = *meshRevision;
-  project.healingHistory = std::move(decodedHistory);
   project.missingOptionalLogs = archive.missingOptionalLogs();
-  for (const auto& op : project.healingHistory.operations)
+  project.damagedUndoSnapshots = archive.damagedUndoSnapshots();
+
+  // Recover gracefully when undo snapshots are missing or damaged: disable only
+  // the affected undo/redo steps while still loading current geometry.
+  QSet<QString> damagedSnapshotPaths(
+    project.damagedUndoSnapshots.cbegin(), project.damagedUndoSnapshots.cend());
+  const auto recordDamagedSnapshot = [&](const QString& snapshotPath) {
+    if (!damagedSnapshotPaths.contains(snapshotPath))
+    {
+      damagedSnapshotPaths.insert(snapshotPath);
+      project.damagedUndoSnapshots.push_back(snapshotPath);
+    }
+  };
+  const std::size_t operationCount = decodedHistory.operations.size();
+  std::vector<bool> operationIntact(operationCount, false);
+  std::vector<geometry::HealingUndoSnapshot> loadedSnapshots(operationCount);
+  for (std::size_t i = 0; i < operationCount; ++i)
   {
+    const auto& op = decodedHistory.operations[i];
     const QString opId = QString::fromStdString(op.operationId);
-    const auto beforeBytes = loadBytes(archive,
-      QString("%1%2.xbf").arg(SnapshotsPrefix, opId), MaximumXcafBytes);
-    const auto afterBytes = loadBytes(archive,
-      QString("%1%2-after.xbf").arg(SnapshotsPrefix, opId), MaximumXcafBytes);
+    const QString beforePath = QString("%1%2.xbf").arg(SnapshotsPrefix, opId);
+    const QString afterPath = QString("%1%2-after.xbf").arg(SnapshotsPrefix, opId);
+    if (damagedSnapshotPaths.contains(beforePath) || damagedSnapshotPaths.contains(afterPath))
+    {
+      continue;
+    }
+    const auto beforeBytes = loadBytes(archive, beforePath, MaximumXcafBytes);
+    const auto afterBytes = loadBytes(archive, afterPath, MaximumXcafBytes);
+    if (!beforeBytes)
+    {
+      recordDamagedSnapshot(beforePath);
+    }
+    if (!afterBytes)
+    {
+      recordDamagedSnapshot(afterPath);
+    }
     if (!beforeBytes || !afterBytes)
     {
-      return {{}, QObject::tr("The geometry undo snapshot for operation %1 is missing or invalid.").arg(opId)};
+      continue;
     }
     geometry::HealingUndoSnapshot snap;
     snap.operationId = op.operationId;
@@ -965,8 +1005,30 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
     snap.afterXcafBytes.assign(
       reinterpret_cast<const std::uint8_t*>(afterBytes->constData()),
       reinterpret_cast<const std::uint8_t*>(afterBytes->constData()) + afterBytes->size());
-    project.healingSnapshots.push_back(std::move(snap));
+    loadedSnapshots[i] = std::move(snap);
+    operationIntact[i] = true;
   }
+
+  // Retain the maximal contiguous intact undo/redo window around currentIndex.
+  std::size_t firstIntact = decodedHistory.currentIndex;
+  while (firstIntact > 0 && operationIntact[firstIntact - 1])
+  {
+    --firstIntact;
+  }
+  std::size_t endIntact = decodedHistory.currentIndex;
+  while (endIntact < operationCount && operationIntact[endIntact])
+  {
+    ++endIntact;
+  }
+  project.healingHistory.currentIndex = decodedHistory.currentIndex - firstIntact;
+  project.healingHistory.operations.reserve(endIntact - firstIntact);
+  project.healingSnapshots.reserve(endIntact - firstIntact);
+  for (std::size_t i = firstIntact; i < endIntact; ++i)
+  {
+    project.healingHistory.operations.push_back(std::move(decodedHistory.operations[i]));
+    project.healingSnapshots.push_back(std::move(loadedSnapshots[i]));
+  }
+
   if (entryFor(manifest, TaskHistoryPath) != nullptr)
   {
     const auto taskHistoryBytes = loadBytes(archive, TaskHistoryPath, MaximumMeshTaskHistoryJsonBytes);
@@ -976,6 +1038,16 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
     if (!decodedTasks.succeeded())
     { return {{}, QObject::tr("The stored meshing task history is invalid.")}; }
     project.taskHistory = *decodedTasks.history;
+  }
+  if (entryFor(manifest, QualityColoringPath) != nullptr)
+  {
+    const auto coloringBytes = loadBytes(archive, QualityColoringPath, MaximumQualityColoringJsonBytes);
+    if (!coloringBytes)
+    { return {{}, QObject::tr("The stored mesh quality coloring settings could not be read.")}; }
+    const auto decodedColoring = readQualityColoringJson(*coloringBytes);
+    if (!decodedColoring.succeeded())
+    { return {{}, QObject::tr("The stored mesh quality coloring settings are invalid.")}; }
+    project.qualityColoring = *decodedColoring.selection;
   }
   if (entryFor(manifest, ReportPath) != nullptr)
   {
