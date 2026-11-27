@@ -5,12 +5,12 @@ CCEDA is a solver-neutral geometry and mesh preprocessing desktop application. T
 ## Features
 
 - Import `.step` and `.stp` files asynchronously.
-- Save and reopen self-contained `.cceda` projects with the original STEP, canonical XCAF, mesh settings, and any current mesh with its accepted quality results.
+- Save and reopen self-contained `.cceda` projects with the original STEP, canonical XCAF, mesh settings, any current mesh with its accepted quality results, geometry healing history and undo snapshots, and the geometry validation report.
 - Preserve the XCAF assembly hierarchy, names, colors, and placements.
-- Inspect solid, face, edge, vertex, volume, validity, and meshability counts.
+- Inspect solid, shell, face, wire, edge, vertex, volume, canonical millimeter bounds, scale warnings, validity, and meshability counts.
 - Create a revision-bound independent-Solid OCCT BREP snapshot with per-region bounds signatures, a versioned geometry map, and SHA-256 digests.
 - Select independent-Solid or conformal multi-region meshing; conformal jobs fragment only their revision-bound OCCT snapshot and retain source-Solid mappings.
-- Select tree entities and highlight the corresponding shape.
+- Select tree entities or left-click shapes in the 3D viewport with synchronized selection, subshape highlighting across all topology kinds, and `Shaded`, `Wireframe`, or `Transparent` geometry display modes.
 - Pan, rotate, zoom, fit, and restore an isometric view.
 - Open a STEP or CCEDA project file directly from the command line.
 - Run an experimental isolated Gmsh executable Worker with a bounded versioned handshake.
@@ -30,10 +30,16 @@ CCEDA is a solver-neutral geometry and mesh preprocessing desktop application. T
 - Configure disabled-by-default wall-clock and combined-working-set limits; resource failures terminate the Worker tree, remove formal output, and preserve the current mesh.
 - Prepare committed Triangle3 surfaces off the UI thread, reject stale revision results, and show or hide the OCCT mesh presentation.
 - Inspect accepted quality summaries and exact issue records bound to the committed mesh revision.
-- Apply surface-quality colors from the Quality panel using explicit numeric thresholds or normal consistency, with background preparation and an applied legend.
-- Select a quality issue to reveal and frame its exact Triangle3 or Tetrahedron4 element in the current revision.
+- Apply surface-quality colors (`Triangle3` metrics with explicit numeric thresholds, approved `surface-balanced/1` and `surface-strict/1` presets, or normal consistency) and volume-quality colors (`Tetrahedron4` metrics with explicit numeric thresholds, approved `volume-balanced/1` and `volume-strict/1` presets, or positive-required signed volume, rendering exterior boundary faces for `Good` elements—translucent when defects exist—and all four faces for `Warning`/`Critical`/`Unavailable` elements) from the Quality panel with background preparation and an applied legend.
+- Optimize the current tetrahedral mesh through the isolated Worker (`Optimize Mesh`) with before/after quality metric recomputation and automatic rollback if quality degrades or becomes invalid.
+- Track lightweight meshing/optimization job history summaries (`mesh/task-history.json`) in the Tasks panel and `.cceda` project packages, and flag settings-mismatch indicators when meshing settings change after a committed mesh.
+- Localize workbench UI text through Qt Linguist (`translations/cceda_zh_CN.ts`) with automatic Simplified Chinese (`zh_CN`) and English fallback loading, and deploy `THIRD_PARTY_NOTICES.md` with the Release output.
+- Select a quality issue (or step through issues with Previous/Next) to reveal and frame its exact Triangle3 or Tetrahedron4 element in the current revision.
 - Inspect the selected issue element's ordered nodes, region, geometry association, and applicable metric values without scanning the full mesh.
 - Filter the displayed committed mesh to its accepted issue elements without applying implicit quality thresholds or colors.
+- Run extended read-only geometry validation covering 11 check codes (`GEO_INVALID_BREP`, `GEO_OPEN_SHELL`, `GEO_NON_MANIFOLD`, `GEO_DEGENERATED_EDGE`, `GEO_SMALL_EDGE`, `GEO_SMALL_FACE`, `GEO_EXCESSIVE_TOLERANCE`, `GEO_SELF_INTERSECTION`, `GEO_SOLID_OVERLAP`, `GEO_INTERFACE_GAP`, `GEO_ABNORMAL_SCALE`) with multi-target issue display and click-to-locate in the model tree and 3D view.
+- Repair geometry issues with `SafeAutomatic` auto-heal or `NeedsConfirmation` topology-changing repairs (guarded by confirmation dialogs and validity-regression rollback), monotonic-revision `undo()`/`redo()` (`Ctrl+Z`/`Ctrl+Y`), and automatic stale-mesh invalidation via `ProjectState::commitGeometryChange()`.
+- Persist geometry healing history (`geometry/healing-history.json`), paired undo snapshots (`geometry/snapshots/<operationId>.xbf` and `-after.xbf`), and validation reports (`geometry/report.json`) inside `.cceda` packages, restoring undo history on project reopen without the external STEP file.
 
 ## Build
 
@@ -93,4 +99,4 @@ The geometry adapter now creates protocol-0.2 independent-Solid snapshots from o
 
 Meshing now exposes a typed Delaunay/HXT algorithm whitelist and an opt-in automatic retry policy. Retry is disabled by default and bounded to two attempts. Only surface- or volume-generation failures switch to the alternate algorithm; later attempts preserve all other settings, start a fresh Worker in a separate workspace, retain failed-attempt diagnostics, and consume the remaining total time budget. Resource, input, topology, cancellation, Worker-loss, output, quality, stale-revision, and commit failures remain terminal.
 
-This is not yet the complete product mesh pipeline. The intermediate Worker `.msh` remains diagnostic and the executable adapter is still reported as experimental. Stable Face reconciliation, healing and job history persistence, and volume quality coloring remain future slices. The workbench now includes the approved surface threshold presets `surface-balanced/1` and `surface-strict/1`.
+This release slice completes the modular first-release preprocessing pipeline, including standalone mesh optimization with rollback, approved surface and volume threshold presets, settings-mismatch indicators, Qt internationalization (`zh_CN`), lightweight `mesh/task-history.json` persistence, extended 11-code geometry validation, geometry healing with undo/redo, and third-party license inventory deployment (`THIRD_PARTY_NOTICES.md`). Stable Face-level mesh reconciliation remains a future enhancement.

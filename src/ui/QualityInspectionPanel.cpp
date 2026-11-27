@@ -110,11 +110,16 @@ public:
     {
       return {};
     }
-    constexpr std::array<const char*, 6> headers{
-      "Metric", "Samples", "Minimum", "Mean", "Maximum", "Failed"};
-    return section >= 0 && section < static_cast<int>(headers.size())
-      ? tr(headers.at(static_cast<std::size_t>(section)))
-      : QVariant{};
+    switch (section)
+    {
+      case 0: return QualityInspectionPanel::tr("Metric");
+      case 1: return QualityInspectionPanel::tr("Samples");
+      case 2: return QualityInspectionPanel::tr("Minimum");
+      case 3: return QualityInspectionPanel::tr("Mean");
+      case 4: return QualityInspectionPanel::tr("Maximum");
+      case 5: return QualityInspectionPanel::tr("Failed");
+      default: return {};
+    }
   }
 
   QVariant data(const QModelIndex& index, int role) const override
@@ -215,11 +220,13 @@ public:
     {
       return {};
     }
-    constexpr std::array<const char*, 3> headers{
-      "Severity", "Element ID", "Issue"};
-    return section >= 0 && section < static_cast<int>(headers.size())
-      ? tr(headers.at(static_cast<std::size_t>(section)))
-      : QVariant{};
+    switch (section)
+    {
+      case 0: return QualityInspectionPanel::tr("Severity");
+      case 1: return QualityInspectionPanel::tr("Element ID");
+      case 2: return QualityInspectionPanel::tr("Issue");
+      default: return {};
+    }
   }
 
   QVariant data(const QModelIndex& index, int role) const override
@@ -243,7 +250,8 @@ public:
     {
       case 0:
         return mesh_quality::isCommitBlockingIssue(issue.code)
-          ? tr("Error") : tr("Warning");
+          ? QualityInspectionPanel::tr("Error")
+          : QualityInspectionPanel::tr("Warning");
       case 1:
         return QVariant::fromValue<qulonglong>(issue.elementId);
       case 2:
@@ -297,6 +305,13 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
   status_->setObjectName("qualityInspectionStatus");
   status_->setAccessibleName(status_->text());
   layout->addWidget(status_);
+  settingsMismatch_ = new QLabel(
+    tr("Meshing settings changed since this quality report was computed."), this);
+  settingsMismatch_->setObjectName("qualitySettingsMismatch");
+  settingsMismatch_->setWordWrap(true);
+  settingsMismatch_->setStyleSheet(QStringLiteral("color: #b45309; font-weight: 600;"));
+  settingsMismatch_->setVisible(false);
+  layout->addWidget(settingsMismatch_);
   createColoringControls(layout);
 
   issueOnlyDisplay_ = new QCheckBox(tr("Show only issue elements"), this);
@@ -401,6 +416,7 @@ void QualityInspectionPanel::showQuality(
   summaryModel_->setQuality(quality);
   issueModel_->setQuality(quality);
   meshRevision_ = quality->meshRevision;
+  setSettingsMismatch(false);
   coloringPreset_->setCurrentIndex(0);
   coloringMetric_->setCurrentIndex(0);
   setColoringAvailable(false);
@@ -424,6 +440,7 @@ void QualityInspectionPanel::clearQuality()
   summaryModel_->setQuality({});
   issueModel_->setQuality({});
   meshRevision_ = 0;
+  setSettingsMismatch(false);
   coloringPreset_->setCurrentIndex(0);
   coloringMetric_->setCurrentIndex(0);
   setColoringAvailable(false);
@@ -444,6 +461,14 @@ void QualityInspectionPanel::setIssueOnlyDisplayAvailable(bool available)
     issueOnlyDisplay_->setChecked(false);
   }
   issueOnlyDisplay_->setEnabled(available && hasIssues_);
+}
+
+void QualityInspectionPanel::setSettingsMismatch(bool mismatched)
+{
+  if (settingsMismatch_ != nullptr)
+  {
+    settingsMismatch_->setVisible(mismatched && meshRevision_ > 0);
+  }
 }
 
 }

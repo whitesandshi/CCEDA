@@ -11,6 +11,11 @@ namespace cceda::domain
 enum class GeometryIssueCategory
 {
   Validity,
+  Topology,
+  Tolerance,
+  SmallFeature,
+  Intersection,
+  Scale,
 };
 
 enum class GeometryIssueSeverity
@@ -36,6 +41,9 @@ struct GeometryIssue
   GeometryIssueSeverity severity = GeometryIssueSeverity::Error;
   std::string summaryKey;
   GeometryIssueRepairability repairability = GeometryIssueRepairability::None;
+  std::string targetId;
+  std::optional<double> measuredValue;
+  std::vector<std::string> targetIds;
 };
 
 enum class SolidBrepCheckStatus
@@ -70,5 +78,6 @@ struct GeometryValidationReport
   GeometryRevision revision = 0;
   GeometryValidationReportStatus status = GeometryValidationReportStatus::CheckUnavailable;
   std::vector<SolidBrepCheckResult> solidChecks;
+  std::vector<GeometryIssue> issues;
 };
 }

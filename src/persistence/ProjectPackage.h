@@ -1,7 +1,11 @@
 #pragma once
 
 #include "application/AcceptedMeshQuality.h"
+#include "domain/GeometryHealing.h"
+#include "domain/GeometryValidation.h"
+#include "domain/MeshTaskHistory.h"
 #include "domain/ProjectState.h"
+#include "geometry/IGeometryHealingService.h"
 #include "geometry/IProjectGeometryStorage.h"
 #include "persistence/MeshSettingsJson.h"
 
@@ -44,7 +48,11 @@ class ProjectSaveSnapshot
 public:
   [[nodiscard]] static std::optional<ProjectSaveSnapshot> capture(
     const domain::ProjectState& state, const ProjectIdentity& identity,
-    const ProjectSource& source, const StoredMeshSettings& settings);
+    const ProjectSource& source, const StoredMeshSettings& settings,
+    domain::HealingHistory healingHistory = {},
+    std::vector<geometry::HealingUndoSnapshot> healingSnapshots = {},
+    std::optional<domain::GeometryValidationReport> validationReport = std::nullopt,
+    domain::MeshTaskHistory taskHistory = {});
 
 private:
   friend QString saveProjectPackage(const QString&, const ProjectSaveSnapshot&,
@@ -55,6 +63,10 @@ private:
   domain::GeometryRevision geometryRevision_ = 0;
   domain::MeshRevision lastMeshRevision_ = 0;
   std::shared_ptr<const domain::MeshModel> mesh_;
+  domain::HealingHistory healingHistory_;
+  std::vector<geometry::HealingUndoSnapshot> healingSnapshots_;
+  std::optional<domain::GeometryValidationReport> validationReport_;
+  domain::MeshTaskHistory taskHistory_;
 };
 
 struct OpenedProject
@@ -66,6 +78,10 @@ struct OpenedProject
   std::shared_ptr<geometry::PreparedProjectGeometry> geometry;
   std::shared_ptr<const domain::MeshModel> mesh;
   std::shared_ptr<const application::AcceptedMeshQuality> quality;
+  domain::HealingHistory healingHistory;
+  std::vector<geometry::HealingUndoSnapshot> healingSnapshots;
+  std::optional<domain::GeometryValidationReport> validationReport;
+  domain::MeshTaskHistory taskHistory;
   QStringList missingOptionalLogs;
 };
 

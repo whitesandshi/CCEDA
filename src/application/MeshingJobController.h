@@ -2,6 +2,7 @@
 
 #include "domain/ProjectState.h"
 #include "domain/MeshGenerationSettings.h"
+#include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
 #include "domain/MeshingRetryPolicy.h"
 #include "application/AcceptedMeshQuality.h"
@@ -76,6 +77,33 @@ struct ExperimentalMeshingJobResult
   std::uint32_t attemptCount = 1;
 };
 
+struct MeshOptimizationJobSubmission
+{
+  QString jobId;
+  domain::MeshOptimizationRequest request;
+  domain::MeshingResourceLimits resourceLimits;
+};
+
+struct MeshOptimizationJobResult
+{
+  QString jobId;
+  QString workspace;
+  QString manifestPath;
+  QString intermediateMeshPath;
+  QString meshSha256;
+  QString neutralMeshPath;
+  QString meshBinarySha256;
+  QString qualityPath;
+  QString qualitySha256;
+  domain::MeshOptimizationResult optimization;
+  std::shared_ptr<const AcceptedMeshQuality> quality;
+  std::uint64_t nodeCount = 0;
+  std::uint64_t triangleCount = 0;
+  std::uint64_t tetrahedronCount = 0;
+  std::uint64_t elapsedMilliseconds = 0;
+  std::uint64_t peakWorkingSetBytes = 0;
+};
+
 struct MeshingJobCancellation
 {
   QString jobId;
@@ -123,6 +151,8 @@ public:
 
   [[nodiscard]] std::optional<MeshingJobFailure> submit(
     const MeshingJobSubmission& submission);
+  [[nodiscard]] std::optional<MeshingJobFailure> optimize(
+    const MeshOptimizationJobSubmission& submission);
   // deadlineMilliseconds bounds the wait for Worker cooperation (1..60000).
   [[nodiscard]] std::optional<MeshingJobFailure> cancel(
     const QString& reason,
@@ -134,6 +164,8 @@ signals:
   void progressChanged(const cceda::application::MeshingJobProgress& progress);
   void experimentalSucceeded(
     const cceda::application::ExperimentalMeshingJobResult& result);
+  void optimizationCompleted(
+    const cceda::application::MeshOptimizationJobResult& result);
   void cancelling(
     const cceda::application::MeshingJobCancellation& cancellation);
   void cancelled(

@@ -24,7 +24,7 @@ set(CCEDA_GMSH_EXECUTABLE
     CACHE FILEPATH "Gmsh executable used by Worker integration tests")
 
 list(PREPEND CMAKE_PREFIX_PATH "${CCEDA_QT_ROOT}")
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent LinguistTools)
 find_package(OpenCASCADE CONFIG REQUIRED COMPONENTS
     FoundationClasses
     ModelingData
@@ -39,6 +39,8 @@ add_library(cceda_domain STATIC
     src/domain/MeshModel.cpp
     src/domain/MeshExportSettings.h
     src/domain/MeshGenerationSettings.h
+    src/domain/MeshOptimizationSettings.h
+    src/domain/MeshTaskHistory.h
     src/domain/MeshingResourceLimits.h)
 target_include_directories(cceda_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -54,6 +56,8 @@ target_link_libraries(cceda_mesh_quality PUBLIC cceda_domain)
 add_library(cceda_project_settings STATIC
     src/persistence/MeshSettingsJson.cpp
     src/persistence/MeshSettingsJson.h
+    src/persistence/MeshTaskHistoryJson.cpp
+    src/persistence/MeshTaskHistoryJson.h
     src/persistence/ProjectManifestJson.cpp
     src/persistence/ProjectManifestJson.h)
 target_link_libraries(cceda_project_settings PUBLIC Qt6::Core cceda_domain)
@@ -87,7 +91,10 @@ if(MSVC)
 endif()
 
 add_library(cceda_mesh_gmsh STATIC
-    src/meshing/GmshMsh41Reader.cpp)
+    src/meshing/GmshMsh41Reader.cpp
+    src/meshing/GmshMsh41Reader.h
+    src/meshing/GmshMsh41Writer.cpp
+    src/meshing/GmshMsh41Writer.h)
 target_include_directories(cceda_mesh_gmsh PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_mesh_gmsh PUBLIC cceda_domain)
 
@@ -171,14 +178,17 @@ target_include_directories(cceda_platform_windows
 target_link_libraries(cceda_platform_windows PUBLIC cceda_application)
 
 add_library(cceda_geometry_occ STATIC
+    src/geometry/OccGeometryHealingService.cpp
+    src/geometry/OccGeometryQueryService.cpp
     src/geometry/OccGeometryRepository.cpp
     src/geometry/OccGeometryService.cpp
     src/geometry/OccGeometryValidationService.cpp
-    src/geometry/OccGeometrySnapshotService.cpp)
+    src/geometry/OccGeometrySnapshotService.cpp
+    src/geometry/OccXcafHelpers.cpp)
 target_include_directories(cceda_geometry_occ PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_geometry_occ
     PUBLIC cceda_domain
-    PRIVATE Qt6::Core TKDESTEP TKBinXCAF TKXCAF TKVCAF TKCAF TKLCAF TKCDF TKBRep TKTopAlgo TKG3d TKGeomBase TKMath TKernel)
+    PRIVATE Qt6::Core TKDESTEP TKBinXCAF TKXCAF TKVCAF TKCAF TKLCAF TKCDF TKBRep TKTopAlgo TKShHealing TKBO TKBool TKG3d TKGeomBase TKMath TKernel)
 set_property(TARGET cceda_geometry_occ PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 add_library(cceda_visualization_occ STATIC
@@ -226,6 +236,7 @@ set_property(TARGET cceda_ui_widgets
 qt_add_executable(CCEDA
     src/ui/main.cpp
     src/ui/MainWindow.cpp
+    src/ui/MainWindowHealing.cpp
     src/ui/MainWindowMeshExport.cpp
     src/ui/MainWindowMeshing.cpp
     src/ui/MainWindowProject.cpp
@@ -285,6 +296,36 @@ add_custom_command(TARGET CCEDA POST_BUILD
             "$<TARGET_FILE:CCEDA>"
     COMMENT "Deploying Qt runtime")
 
+qt_add_translations(CCEDA
+    SOURCE_TARGETS CCEDA cceda_ui_widgets cceda_project_package
+    TS_FILES translations/cceda_zh_CN.ts
+    LUPDATE_TARGET cceda_lupdate
+    LRELEASE_TARGET cceda_lrelease
+    LUPDATE_OPTIONS -source-language en_US -target-language zh_CN
+    QM_FILES_OUTPUT_VARIABLE CCEDA_QM_FILES)
+add_dependencies(CCEDA cceda_lrelease)
+
+add_custom_command(TARGET CCEDA POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CCEDA_QM_FILES}
+            "$<TARGET_FILE_DIR:CCEDA>"
+    COMMAND_EXPAND_LISTS
+    COMMENT "Deploying CCEDA translation files")
+
+if(EXISTS "${CCEDA_QT_ROOT}/translations/qtbase_zh_CN.qm")
+    add_custom_command(TARGET CCEDA POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CCEDA_QT_ROOT}/translations/qtbase_zh_CN.qm"
+                "$<TARGET_FILE_DIR:CCEDA>"
+        COMMENT "Deploying Qt base Simplified Chinese translation")
+endif()
+
+add_custom_command(TARGET CCEDA POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+            "$<TARGET_FILE_DIR:CCEDA>"
+    COMMENT "Deploying third-party component and license inventory")
+
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT CCEDA)
 set_target_properties(
     cceda_domain
@@ -309,6 +350,20 @@ if(BUILD_TESTING)
     target_link_libraries(cceda_geometry_validation_panel_tests PRIVATE cceda_ui_widgets)
     add_test(NAME ui.geometry_validation_panel COMMAND cceda_geometry_validation_panel_tests)
     set_tests_properties(ui.geometry_validation_panel PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${CCEDA_QT_ROOT}/plugins"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+
+    add_executable(cceda_i18n_tests
+        tests/I18nTests.cpp)
+    target_include_directories(cceda_i18n_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(cceda_i18n_tests PRIVATE
+        Qt6::Widgets
+        cceda_ui_widgets)
+    add_dependencies(cceda_i18n_tests CCEDA)
+    add_test(NAME ui.i18n
+        COMMAND cceda_i18n_tests "$<TARGET_FILE_DIR:CCEDA>")
+    set_tests_properties(ui.i18n PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${CCEDA_QT_ROOT}/plugins"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
 
@@ -407,6 +462,12 @@ if(BUILD_TESTING)
     add_test(NAME domain.mesh_export_settings
         COMMAND cceda_mesh_export_settings_tests)
 
+    add_executable(cceda_mesh_optimization_settings_tests
+        tests/MeshOptimizationSettingsTests.cpp)
+    target_link_libraries(cceda_mesh_optimization_settings_tests PRIVATE cceda_domain)
+    add_test(NAME domain.mesh_optimization_settings
+        COMMAND cceda_mesh_optimization_settings_tests)
+
     add_executable(cceda_mesh_exporter_contract_tests
         tests/MeshExporterContractTests.cpp)
     target_link_libraries(cceda_mesh_exporter_contract_tests PRIVATE
@@ -453,6 +514,10 @@ if(BUILD_TESTING)
     add_executable(cceda_mesh_settings_json_tests tests/MeshSettingsJsonTests.cpp)
     target_link_libraries(cceda_mesh_settings_json_tests PRIVATE cceda_project_settings)
     add_test(NAME persistence.mesh_settings_json COMMAND cceda_mesh_settings_json_tests)
+
+    add_executable(cceda_mesh_task_history_json_tests tests/MeshTaskHistoryJsonTests.cpp)
+    target_link_libraries(cceda_mesh_task_history_json_tests PRIVATE cceda_project_settings)
+    add_test(NAME persistence.mesh_task_history_json COMMAND cceda_mesh_task_history_json_tests)
 
     add_executable(cceda_project_quality_tests tests/ProjectMeshQualityTests.cpp)
     target_link_libraries(cceda_project_quality_tests PRIVATE cceda_project_quality cceda_mesh_codec)
@@ -627,10 +692,26 @@ if(BUILD_TESTING)
 
     add_executable(cceda_geometry_validation_tests tests/GeometryValidationTests.cpp)
     target_link_libraries(cceda_geometry_validation_tests PRIVATE
-        cceda_geometry_occ TKPrim TKBRep)
+        cceda_geometry_occ TKPrim TKTopAlgo TKBRep)
     set_property(TARGET cceda_geometry_validation_tests PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
     add_test(NAME geometry.solid_validation COMMAND cceda_geometry_validation_tests)
     set_tests_properties(geometry.solid_validation PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
+
+    add_executable(cceda_geometry_query_tests tests/GeometryQueryTests.cpp)
+    target_link_libraries(cceda_geometry_query_tests PRIVATE
+        cceda_geometry_occ TKPrim TKTopAlgo TKBRep)
+    set_property(TARGET cceda_geometry_query_tests PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+    add_test(NAME geometry.query_properties COMMAND cceda_geometry_query_tests)
+    set_tests_properties(geometry.query_properties PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
+
+    add_executable(cceda_geometry_healing_tests tests/GeometryHealingTests.cpp)
+    target_link_libraries(cceda_geometry_healing_tests PRIVATE
+        cceda_geometry_occ TKDESTEP TKXCAF TKLCAF TKCAF TKPrim TKTopAlgo TKBRep)
+    set_property(TARGET cceda_geometry_healing_tests PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+    add_test(NAME geometry.healing COMMAND cceda_geometry_healing_tests)
+    set_tests_properties(geometry.healing PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
     set_target_properties(
         cceda_domain_tests
@@ -647,6 +728,8 @@ if(BUILD_TESTING)
         cceda_geometry_import_tests
         cceda_geometry_snapshot_tests
         cceda_geometry_validation_tests
+        cceda_geometry_query_tests
+        cceda_geometry_healing_tests
         PROPERTIES
         FOLDER "Tests")
 endif()

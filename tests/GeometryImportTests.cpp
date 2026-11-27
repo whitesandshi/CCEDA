@@ -18,7 +18,9 @@ namespace
 struct TopologySummary
 {
   std::size_t solids = 0;
+  std::size_t shells = 0;
   std::size_t faces = 0;
+  std::size_t wires = 0;
   std::size_t edges = 0;
   std::size_t vertices = 0;
   bool uniqueIds = true;
@@ -42,10 +44,20 @@ TopologySummary summarizeTopology(const cceda::domain::GeometryDocument& documen
       summary.ids.insert(entity.id);
       ++summary.solids;
     }
+    else if (entity.kind == cceda::domain::GeometryKind::Shell)
+    {
+      summary.ids.insert(entity.id);
+      ++summary.shells;
+    }
     else if (entity.kind == cceda::domain::GeometryKind::Face)
     {
       summary.ids.insert(entity.id);
       ++summary.faces;
+    }
+    else if (entity.kind == cceda::domain::GeometryKind::Wire)
+    {
+      summary.ids.insert(entity.id);
+      ++summary.wires;
     }
     else if (entity.kind == cceda::domain::GeometryKind::Edge)
     {
@@ -121,9 +133,12 @@ int main(int argc, char** argv)
 
   const TopologySummary topology = summarizeTopology(result.document);
   if (!topology.uniqueIds || topology.solids != result.document.solidCount
+      || topology.shells != result.document.shellCount
       || topology.faces != result.document.faceCount
+      || topology.wires != result.document.wireCount
       || topology.edges != result.document.edgeCount
       || topology.vertices != result.document.vertexCount
+      || !result.document.modelBoundsMm.valid
       || !topology.faceParentsAreSolids || !topology.edgeParentsAreFaces
       || !topology.vertexParentsAreEdges)
   {

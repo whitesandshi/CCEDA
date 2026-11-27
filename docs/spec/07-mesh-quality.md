@@ -281,26 +281,32 @@ snapshot only with issue-bounded element details.
   presentation preparation, groups Triangle3 elements by band, and displays
   each non-empty band as a separate surface presentation.
 
-The approved surface presets are versioned policy inputs. They cover the
-dimensionless Triangle3 aspect ratio and angles, while leaving area to an
-explicit user threshold because area depends on model scale.
+The approved threshold presets are versioned policy inputs. Surface presets cover
+the dimensionless Triangle3 aspect ratio and angles, while volume presets cover
+the dimensionless Tetrahedron4 aspect ratio, minimum dihedral angle, and scaled
+Jacobian. Scale-dependent triangle area and positive-required tetrahedron signed
+volume remain excluded from numeric preset tables.
 
-| ID | Display name | Aspect ratio warning/critical | Minimum angle warning/critical | Maximum angle warning/critical |
+| ID | Display name | Aspect ratio warning/critical | Minimum angle / dihedral warning/critical | Maximum angle / scaled Jacobian warning/critical |
 | --- | --- | ---: | ---: | ---: |
 | `surface-balanced/1` | Surface balanced | 2 / 4 | 30° / 20° | 120° / 150° |
 | `surface-strict/1` | Surface strict | 1.5 / 2.5 | 40° / 30° | 100° / 120° |
+| `volume-balanced/1` | Volume balanced | 3 / 6 | 15° / 5° | 0.3 / 0.1 |
+| `volume-strict/1` | Volume strict | 2 / 4 | 25° / 15° | 0.5 / 0.25 |
 
 The preset IDs and boundaries are compatibility contracts. A future change
 requires a new preset ID and preserves the existing profile semantics.
 
-## 13. Workbench Surface Coloring
+## 13. Workbench Surface and Volume Coloring
 
-- The Quality panel offers uniform surface display, the five Triangle3
-  metrics, and the approved surface threshold presets. Custom thresholds are
-  selected explicitly and start empty. Selecting a preset fills thresholds for
-  the selected metric. Editing either boundary switches back to custom
-  thresholds. Area has no preset boundary. Normal consistency uses its
-  boolean rule.
+- The Quality panel offers uniform display, all five Triangle3 metrics, all four
+  Tetrahedron4 metrics, and the approved surface (`surface-balanced/1`,
+  `surface-strict/1`) and volume (`volume-balanced/1`, `volume-strict/1`)
+  threshold presets. Custom thresholds are selected explicitly and start empty.
+  Selecting an applicable preset fills thresholds for the selected metric.
+  Editing either boundary switches back to custom thresholds. Area has no preset
+  boundary. Normal consistency and signed volume use their required boolean and
+  positive-required rules without numeric thresholds.
 - Apply captures the selected policy and immutable committed mesh for background
   presentation preparation. Controls are disabled during preparation. Completion
   rechecks the current geometry and mesh revisions before displaying the result.
@@ -309,5 +315,6 @@ requires a new preset ID and preserves the existing profile semantics.
 - Replacing accepted quality resets the coloring selection and preset.
   Clearing quality disables coloring and clears the legend. Preparation
   failure allows retry while the committed mesh is current.
-- Volume metric coloring remains a later slice. Current numeric thresholds may
-  still be user-supplied.
+- Modifying meshing settings after a committed mesh keeps the current mesh and
+  quality report visible while displaying a settings-mismatch marker until the
+  settings match again or a new mesh is committed.

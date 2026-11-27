@@ -20,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <algorithm>
 
@@ -41,7 +42,10 @@ constexpr qint64 HashBufferBytes = 1024 * 1024;
 
 struct ActiveJob
 {
+  bool isOptimization = false;
   MeshingJobSubmission submission;
+  MeshOptimizationJobSubmission optimizationSubmission;
+  std::shared_ptr<const domain::MeshModel> preOptimizationMesh;
   domain::GeometryRevision sourceGeometryRevision = 0;
   QString workspace;
   domain::MeshGenerationSettings attemptSettings;
@@ -50,6 +54,11 @@ struct ActiveJob
   std::uint64_t peakWorkingSetBytes = 0;
   std::optional<meshing::PreparedGmshExecutableJob> preparedJob;
   std::optional<meshing::GmshWorkerResult> workerResult;
+
+  [[nodiscard]] const QString& jobId() const noexcept
+  {
+    return isOptimization ? optimizationSubmission.jobId : submission.jobId;
+  }
 };
 
 struct ArtifactValidation
@@ -59,6 +68,7 @@ struct ArtifactValidation
   std::optional<domain::MeshModel> mesh;
   std::optional<meshing::MeshQualityJsonArtifact> quality;
   std::optional<mesh_quality::MeshQualityIssueDetails> issueElementDetails;
+  std::optional<domain::MeshOptimizationResult> optimizationResult;
 };
 
 bool hasValidJobId(const QString& jobId)
@@ -133,7 +143,101 @@ ArtifactValidation invalidArtifact(QString detail)
     std::nullopt,
     std::nullopt,
     std::nullopt,
+    std::nullopt,
   };
+}
+
+struct SummaryAccumulator
+{
+  domain::MeshOptimizationNumericMetricSummary summary;
+
+  void add(double value) noexcept
+  {
+    if (!std::isfinite(value))
+    {
+      return;
+    }
+    if (summary.sampleCount == 0)
+    {
+      summary.minimum = value;
+      summary.maximum = value;
+      summary.mean = value;
+      summary.sampleCount = 1;
+      return;
+    }
+    summary.minimum = (std::min)(*summary.minimum, value);
+    summary.maximum = (std::max)(*summary.maximum, value);
+    ++summary.sampleCount;
+    const double nextCount = static_cast<double>(summary.sampleCount);
+    const double previousWeight =
+      static_cast<double>(summary.sampleCount - 1) / nextCount;
+    summary.mean = std::clamp(
+      *summary.mean * previousWeight + value / nextCount,
+      *summary.minimum,
+      *summary.maximum);
+  }
+};
+
+domain::MeshOptimizationQualitySummary toOptimizationQualitySummary(
+  const mesh_quality::MeshQualityReport& report,
+  domain::MeshRevision meshRevision)
+{
+  SummaryAccumulator triArea{
+    {domain::MeshOptimizationMetric::TriangleArea, 0, {}, {}, {}}};
+  SummaryAccumulator triAspect{
+    {domain::MeshOptimizationMetric::TriangleAspectRatio, 0, {}, {}, {}}};
+  SummaryAccumulator triMinAngle{
+    {domain::MeshOptimizationMetric::TriangleMinimumAngle, 0, {}, {}, {}}};
+  SummaryAccumulator triMaxAngle{
+    {domain::MeshOptimizationMetric::TriangleMaximumAngle, 0, {}, {}, {}}};
+  SummaryAccumulator tetVolume{
+    {domain::MeshOptimizationMetric::TetrahedronSignedVolume, 0, {}, {}, {}}};
+  SummaryAccumulator tetAspect{
+    {domain::MeshOptimizationMetric::TetrahedronAspectRatio, 0, {}, {}, {}}};
+  SummaryAccumulator tetDihedral{
+    {domain::MeshOptimizationMetric::TetrahedronMinimumDihedralAngle, 0, {}, {}, {}}};
+  SummaryAccumulator tetJacobian{
+    {domain::MeshOptimizationMetric::TetrahedronScaledJacobian, 0, {}, {}, {}}};
+
+  std::uint64_t normalInconsistentCount = 0;
+  for (const auto& tri : report.triangles)
+  {
+    triArea.add(tri.areaSquareMillimeters);
+    if (tri.aspectRatio) { triAspect.add(*tri.aspectRatio); }
+    if (tri.minimumAngleDegrees) { triMinAngle.add(*tri.minimumAngleDegrees); }
+    if (tri.maximumAngleDegrees) { triMaxAngle.add(*tri.maximumAngleDegrees); }
+    if (!tri.normalConsistent) { ++normalInconsistentCount; }
+  }
+  for (const auto& tet : report.tetrahedra)
+  {
+    tetVolume.add(tet.signedVolumeCubicMillimeters);
+    if (tet.aspectRatio) { tetAspect.add(*tet.aspectRatio); }
+    if (tet.minimumDihedralAngleDegrees)
+    {
+      tetDihedral.add(*tet.minimumDihedralAngleDegrees);
+    }
+    if (tet.scaledJacobian) { tetJacobian.add(*tet.scaledJacobian); }
+  }
+
+  domain::MeshOptimizationQualitySummary summary;
+  summary.meshRevision = meshRevision;
+  summary.sourceGeometryRevision = report.sourceGeometryRevision;
+  summary.validForCommit = report.validForCommit();
+  summary.triangleCount = report.triangles.size();
+  summary.tetrahedronCount = report.tetrahedra.size();
+  summary.totalIssueCount = report.issues.size();
+  summary.normalInconsistentCount = normalInconsistentCount;
+  summary.numericSummaries = {
+    triArea.summary,
+    triAspect.summary,
+    triMinAngle.summary,
+    triMaxAngle.summary,
+    tetVolume.summary,
+    tetAspect.summary,
+    tetDihedral.summary,
+    tetJacobian.summary,
+  };
+  return summary;
 }
 
 bool hasOnlyKeys(const QJsonObject& object, const QSet<QString>& allowed)
@@ -146,6 +250,102 @@ bool hasOnlyKeys(const QJsonObject& object, const QSet<QString>& allowed)
     }
   }
   return true;
+}
+
+bool optimizationSettingsMatch(
+  const QJsonObject& object,
+  const domain::MeshOptimizationRequest& expected)
+{
+  if (!hasOnlyKeys(object, {"mode", "maximumThreads"}) || object.size() != 2
+    || !object.value("mode").isString())
+  {
+    return false;
+  }
+  const qint64 threads = object.value("maximumThreads").toInteger(-1);
+  const QString expectedMode =
+    expected.mode == domain::MeshOptimizationMode::MultiPass
+      ? QStringLiteral("multi-pass")
+      : QStringLiteral("standard");
+  return threads >= 0
+    && object.value("maximumThreads").toDouble() == static_cast<double>(threads)
+    && static_cast<std::uint64_t>(threads) == expected.maximumThreads
+    && object.value("mode").toString() == expectedMode;
+}
+
+meshing::GmshJobWorkspaceResult prepareOptimizationWorkspace(
+  const QString& workspace,
+  const QString& jobId,
+  const domain::MeshOptimizationRequest& request,
+  const domain::MeshingResourceLimits& resourceLimits,
+  const std::shared_ptr<const domain::MeshModel>& preMesh)
+{
+  if (!preMesh)
+  {
+    return {
+      std::nullopt,
+      meshing::GmshJobWorkspaceErrorCode::InvalidRequest,
+      "Pre-optimization mesh is unavailable",
+    };
+  }
+  const meshing::MeshBinaryWriteResult encoded =
+    meshing::writeMeshBinary(*preMesh, domain::MeshValidationMode::CommittedMesh);
+  if (!encoded.succeeded() || encoded.bytes.empty())
+  {
+    return {
+      std::nullopt,
+      meshing::GmshJobWorkspaceErrorCode::GeometryReadFailed,
+      QString("Cannot encode committed mesh for optimization: %1")
+        .arg(QString::fromStdString(encoded.detail)),
+    };
+  }
+
+  const QString stagingDir = QFileInfo(workspace).absolutePath();
+  if (!QDir().mkpath(stagingDir))
+  {
+    return {
+      std::nullopt,
+      meshing::GmshJobWorkspaceErrorCode::DirectoryCreationFailed,
+      "Cannot create optimization staging directory",
+    };
+  }
+  const QString stagingPath = QDir(stagingDir).filePath(
+    QString("%1.input.meshbin").arg(jobId));
+  QSaveFile stagingFile(stagingPath);
+  if (!stagingFile.open(QIODevice::WriteOnly)
+    || stagingFile.write(
+        reinterpret_cast<const char*>(encoded.bytes.data()),
+        static_cast<qint64>(encoded.bytes.size()))
+      != static_cast<qint64>(encoded.bytes.size())
+    || !stagingFile.commit())
+  {
+    QFile::remove(stagingPath);
+    return {
+      std::nullopt,
+      meshing::GmshJobWorkspaceErrorCode::GeometryWriteFailed,
+      QString("Cannot write optimization input neutral mesh: %1")
+        .arg(stagingFile.errorString()),
+    };
+  }
+
+  const QString sha256Hex = QString::fromLatin1(
+    QCryptographicHash::hash(
+      QByteArrayView(
+        reinterpret_cast<const char*>(encoded.bytes.data()),
+        static_cast<qsizetype>(encoded.bytes.size())),
+      QCryptographicHash::Sha256)
+      .toHex());
+  const meshing::GmshJobWorkspaceResult result =
+    meshing::prepareGmshOptimizeJobWorkspace({
+      workspace,
+      stagingPath,
+      sha256Hex,
+      jobId,
+      request,
+      resourceLimits,
+      static_cast<std::uint64_t>(MaximumNeutralMeshBytes),
+    });
+  QFile::remove(stagingPath);
+  return result;
 }
 
 bool sameSettings(
@@ -623,9 +823,9 @@ ArtifactValidation validateArtifacts(
       for (const QString& sourceId : expected->sourceSolidGeometryIds)
       {
         bool found = false;
-        for (const QJsonValue& value : sourceIds)
+        for (const QJsonValue& sourceValue : sourceIds)
         {
-          if (value.toString() == sourceId)
+          if (sourceValue.toString() == sourceId)
           {
             found = true;
             break;
@@ -712,6 +912,374 @@ ArtifactValidation validateArtifacts(
     std::move(*meshValidation.mesh),
     std::move(*quality.artifact),
     std::move(*issueElementDetails),
+    std::nullopt,
+  };
+}
+
+ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
+{
+  if (!active.preparedJob || !active.workerResult || !active.preOptimizationMesh)
+  {
+    return invalidArtifact(
+      "Controller has no prepared optimization job, mesh, or Worker result");
+  }
+
+  const auto& prepared = *active.preparedJob;
+  const auto& worker = *active.workerResult;
+  const auto& optRequest = active.optimizationSubmission.request;
+  const QString reportedManifest =
+    QDir::cleanPath(QDir(prepared.workspace).filePath(worker.resultPath));
+  if (reportedManifest != QDir::cleanPath(prepared.resultPath))
+  {
+    return invalidArtifact(
+      "Worker reported an unexpected optimization result manifest path");
+  }
+
+  const QFileInfo manifestInfo(prepared.resultPath);
+  const QFileInfo meshInfo(prepared.meshPath);
+  const QFileInfo meshBinaryInfo(prepared.meshBinaryPath);
+  const QFileInfo qualityInfo(prepared.qualityPath);
+  if (!manifestInfo.isFile() || manifestInfo.isSymbolicLink()
+    || manifestInfo.size() <= 0 || manifestInfo.size() > MaximumManifestBytes
+    || !meshInfo.isFile() || meshInfo.isSymbolicLink() || meshInfo.size() <= 0
+    || !meshBinaryInfo.isFile() || meshBinaryInfo.isSymbolicLink()
+    || meshBinaryInfo.size() <= 0
+    || meshBinaryInfo.size() > MaximumNeutralMeshBytes
+    || !qualityInfo.isFile() || qualityInfo.isSymbolicLink()
+    || qualityInfo.size() <= 0 || qualityInfo.size() > MaximumQualityBytes
+    || !worker.effectiveOptimization
+    || worker.meshBinarySha256.size() != 64
+    || worker.qualitySha256.size() != 64)
+  {
+    return invalidArtifact(
+      "Worker optimization output files are missing, unsafe, empty, or oversized");
+  }
+
+  QFile manifestFile(prepared.resultPath);
+  if (!manifestFile.open(QIODevice::ReadOnly))
+  {
+    return invalidArtifact(
+      QString("Cannot read optimization result manifest: %1")
+        .arg(manifestFile.errorString()));
+  }
+  const QByteArray manifestBytes = manifestFile.read(MaximumManifestBytes + 1);
+  if (manifestFile.error() != QFileDevice::NoError
+    || manifestBytes.size() > MaximumManifestBytes
+    || !manifestFile.atEnd()
+    || manifestFile.size() != manifestInfo.size())
+  {
+    return invalidArtifact(
+      "Worker optimization result manifest changed or failed while reading");
+  }
+  QJsonParseError parseError;
+  const QJsonDocument manifest =
+    QJsonDocument::fromJson(manifestBytes, &parseError);
+  if (parseError.error != QJsonParseError::NoError || !manifest.isObject())
+  {
+    return invalidArtifact(
+      "Worker optimization result manifest is not valid JSON");
+  }
+
+  const QJsonObject root = manifest.object();
+  const QJsonObject counts = root.value("counts").toObject();
+  const QJsonObject effectiveOptJson =
+    root.value("effectiveOptimization").toObject();
+  const QJsonObject effectiveResourceLimits =
+    root.value("effectiveResourceLimits").toObject();
+  const QJsonObject statistics = root.value("statistics").toObject();
+  if (!hasOnlyKeys(root, {
+      "experimental", "jobKind", "format", "jobId", "sourceGeometryRevision",
+      "targetMeshRevision", "backendId", "backendVersion", "meshPath",
+      "meshSha256", "meshBinaryPath", "meshBinarySha256", "qualityPath",
+      "qualitySha256", "effectiveOptimization", "effectiveResourceLimits",
+      "statistics", "counts"})
+    || !hasOnlyKeys(counts,
+      {"nodes", "elements", "triangles", "tetrahedra"})
+    || !root.value("experimental").toBool(false)
+    || root.value("jobKind").toString() != "optimize"
+    || root.value("format").toString() != "gmsh-msh-4.1-intermediate"
+    || root.value("jobId").toString() != active.jobId()
+    || root.value("sourceGeometryRevision").toInteger(-1)
+      != static_cast<qint64>(active.sourceGeometryRevision)
+    || root.value("targetMeshRevision").toInteger(-1)
+      != static_cast<qint64>(optRequest.targetMeshRevision)
+    || root.value("backendId").toString() != "gmsh"
+    || worker.effectiveOptimization->mode != optRequest.mode
+    || worker.effectiveOptimization->maximumThreads != optRequest.maximumThreads
+    || !optimizationSettingsMatch(effectiveOptJson, optRequest)
+    || !sameResourceLimits(
+      worker.effectiveResourceLimits, active.attemptResourceLimits)
+    || !resourceLimitsMatch(
+      effectiveResourceLimits, worker.effectiveResourceLimits)
+    || !statisticsMatch(statistics, worker)
+    || QDir::cleanPath(QDir(prepared.workspace).filePath(
+      root.value("meshPath").toString())) != QDir::cleanPath(prepared.meshPath)
+    || root.value("meshSha256").toString().compare(
+      worker.meshSha256, Qt::CaseInsensitive) != 0
+    || QDir::cleanPath(QDir(prepared.workspace).filePath(
+      root.value("meshBinaryPath").toString()))
+      != QDir::cleanPath(prepared.meshBinaryPath)
+    || root.value("meshBinarySha256").toString().compare(
+      worker.meshBinarySha256, Qt::CaseInsensitive) != 0
+    || QDir::cleanPath(QDir(prepared.workspace).filePath(
+      root.value("qualityPath").toString()))
+      != QDir::cleanPath(prepared.qualityPath)
+    || root.value("qualitySha256").toString().compare(
+      worker.qualitySha256, Qt::CaseInsensitive) != 0
+    || counts.value("nodes").toInteger(-1) != static_cast<qint64>(worker.nodeCount)
+    || counts.value("triangles").toInteger(-1)
+      != static_cast<qint64>(worker.triangleCount)
+    || counts.value("tetrahedra").toInteger(-1)
+      != static_cast<qint64>(worker.tetrahedronCount))
+  {
+    return invalidArtifact(
+      "Worker optimization result manifest does not match the submitted job");
+  }
+
+  QFile meshFile(prepared.meshPath);
+  if (!meshFile.open(QIODevice::ReadOnly))
+  {
+    return invalidArtifact(
+      QString("Cannot read optimized intermediate mesh: %1")
+        .arg(meshFile.errorString()));
+  }
+  QCryptographicHash meshHash(QCryptographicHash::Sha256);
+  while (!meshFile.atEnd())
+  {
+    const QByteArray chunk = meshFile.read(HashBufferBytes);
+    if (chunk.isEmpty() && meshFile.error() != QFileDevice::NoError)
+    {
+      return invalidArtifact(
+        QString("Cannot hash optimized intermediate mesh: %1")
+          .arg(meshFile.errorString()));
+    }
+    meshHash.addData(QByteArrayView(chunk));
+  }
+  if (meshFile.size() != meshInfo.size()
+    || QString::fromLatin1(meshHash.result().toHex()).compare(
+      worker.meshSha256, Qt::CaseInsensitive) != 0)
+  {
+    return invalidArtifact(
+      "Optimized intermediate mesh SHA-256 does not match the Worker result");
+  }
+
+  QFile meshBinaryFile(prepared.meshBinaryPath);
+  if (!meshBinaryFile.open(QIODevice::ReadOnly))
+  {
+    return invalidArtifact(
+      QString("Cannot read optimized neutral mesh: %1")
+        .arg(meshBinaryFile.errorString()));
+  }
+  QCryptographicHash meshBinaryHash(QCryptographicHash::Sha256);
+  std::vector<std::uint8_t> meshBinaryBytes;
+  try
+  {
+    meshBinaryBytes.reserve(static_cast<std::size_t>(meshBinaryInfo.size()));
+    while (!meshBinaryFile.atEnd())
+    {
+      const QByteArray chunk = meshBinaryFile.read(HashBufferBytes);
+      if (chunk.isEmpty())
+      {
+        return invalidArtifact(
+          "Optimized neutral mesh stopped yielding data before end of file");
+      }
+      if (static_cast<std::uint64_t>(chunk.size())
+        > static_cast<std::uint64_t>(MaximumNeutralMeshBytes)
+          - static_cast<std::uint64_t>(meshBinaryBytes.size()))
+      {
+        return invalidArtifact(
+          "Optimized neutral mesh grew beyond the byte budget while reading");
+      }
+      meshBinaryHash.addData(QByteArrayView(chunk));
+      const auto* begin =
+        reinterpret_cast<const std::uint8_t*>(chunk.constData());
+      meshBinaryBytes.insert(meshBinaryBytes.end(), begin, begin + chunk.size());
+    }
+  }
+  catch (const std::bad_alloc&)
+  {
+    return invalidArtifact("Optimized neutral mesh exceeds available memory");
+  }
+  if (meshBinaryFile.size() != meshBinaryInfo.size()
+    || meshBinaryBytes.size() != static_cast<std::size_t>(meshBinaryInfo.size())
+    || QString::fromLatin1(meshBinaryHash.result().toHex()).compare(
+      worker.meshBinarySha256, Qt::CaseInsensitive) != 0)
+  {
+    return invalidArtifact(
+      "Optimized neutral mesh SHA-256 does not match the Worker result");
+  }
+
+  QFile qualityFile(prepared.qualityPath);
+  if (!qualityFile.open(QIODevice::ReadOnly))
+  {
+    return invalidArtifact(
+      QString("Cannot read optimization quality result: %1")
+        .arg(qualityFile.errorString()));
+  }
+  const QByteArray qualityBytes = qualityFile.read(MaximumQualityBytes + 1);
+  if (qualityFile.error() != QFileDevice::NoError
+    || qualityBytes.size() > MaximumQualityBytes
+    || !qualityFile.atEnd()
+    || qualityFile.size() != qualityInfo.size()
+    || QString::fromLatin1(
+        QCryptographicHash::hash(qualityBytes, QCryptographicHash::Sha256)
+          .toHex()).compare(worker.qualitySha256, Qt::CaseInsensitive) != 0)
+  {
+    return invalidArtifact(
+      "Optimization quality result SHA-256 or file state is invalid");
+  }
+
+  QBuffer qualityBuffer;
+  qualityBuffer.setData(qualityBytes);
+  if (!qualityBuffer.open(QIODevice::ReadOnly))
+  {
+    return invalidArtifact("Cannot parse optimization quality result");
+  }
+  meshing::MeshQualityJsonReadResult quality =
+    meshing::readMeshQualityJson(qualityBuffer);
+  if (!quality.succeeded()
+    || quality.artifact->jobId != active.jobId()
+    || quality.artifact->sourceGeometryRevision != active.sourceGeometryRevision
+    || quality.artifact->triangleCount != worker.triangleCount
+    || quality.artifact->tetrahedronCount != worker.tetrahedronCount)
+  {
+    return invalidArtifact(quality.succeeded()
+      ? "Optimization quality identity or counts are invalid"
+      : QString("Optimization quality result is invalid: %1").arg(quality.detail));
+  }
+
+  meshing::MeshBinaryLimits meshLimits;
+  meshLimits.maximumFileBytes =
+    static_cast<std::uint64_t>(MaximumNeutralMeshBytes);
+  meshing::MeshBinaryReadResult decodedMesh = meshing::readMeshBinary(
+    meshBinaryBytes, domain::MeshValidationMode::WorkerArtifact, meshLimits);
+  if (!decodedMesh.succeeded())
+  {
+    return invalidArtifact(
+      QString("Optimized neutral mesh binary is invalid: %1")
+        .arg(QString::fromStdString(decodedMesh.detail)));
+  }
+
+  domain::MeshModel& optimizedMesh = *decodedMesh.mesh;
+  std::uint64_t triangles = 0;
+  std::uint64_t tetrahedra = 0;
+  for (const auto& element : optimizedMesh.elements)
+  {
+    if (element.type == domain::MeshElementType::Triangle3) { ++triangles; }
+    else if (element.type == domain::MeshElementType::Tetrahedron4)
+    {
+      ++tetrahedra;
+    }
+  }
+  if (optimizedMesh.sourceGeometryRevision != active.sourceGeometryRevision
+    || optimizedMesh.backendId != root.value("backendId").toString().toStdString()
+    || optimizedMesh.backendVersion
+      != root.value("backendVersion").toString().toStdString()
+    || optimizedMesh.nodes.size() != worker.nodeCount
+    || triangles != worker.triangleCount
+    || tetrahedra != worker.tetrahedronCount
+    || optimizedMesh.conformity != active.preOptimizationMesh->conformity
+    || optimizedMesh.regions.size()
+      != active.preOptimizationMesh->regions.size())
+  {
+    return invalidArtifact(
+      "Optimized neutral mesh metadata, counts, or regions do not match");
+  }
+  for (std::size_t idx = 0; idx < optimizedMesh.regions.size(); ++idx)
+  {
+    if (optimizedMesh.regions[idx].id
+        != active.preOptimizationMesh->regions[idx].id
+      || optimizedMesh.regions[idx].sourceGeometryIds
+        != active.preOptimizationMesh->regions[idx].sourceGeometryIds)
+    {
+      return invalidArtifact(
+        "Optimized neutral mesh region mappings changed unexpectedly");
+    }
+  }
+
+  const mesh_quality::MeshQualityEvaluationResult recomputed =
+    mesh_quality::evaluateMeshQuality(
+      optimizedMesh, domain::MeshValidationMode::WorkerArtifact);
+  if (!recomputed.succeeded())
+  {
+    return invalidArtifact(
+      "Main-process quality evaluation rejected the optimized mesh structure");
+  }
+  const meshing::MeshQualityJsonWriteResult canonicalQuality =
+    meshing::writeMeshQualityJson(*recomputed.report, active.jobId());
+  if (!canonicalQuality.succeeded() || canonicalQuality.bytes != qualityBytes)
+  {
+    return invalidArtifact(canonicalQuality.succeeded()
+      ? "Optimization quality result does not match main-process evaluation"
+      : QString("Cannot canonicalize recomputed optimization quality: %1")
+          .arg(canonicalQuality.detail));
+  }
+
+  const mesh_quality::MeshQualityEvaluationResult originalEvaluated =
+    mesh_quality::evaluateMeshQuality(
+      *active.preOptimizationMesh, domain::MeshValidationMode::CommittedMesh);
+  if (!originalEvaluated.succeeded())
+  {
+    return invalidArtifact(
+      "Cannot evaluate quality of pre-optimization committed mesh");
+  }
+
+  const domain::MeshOptimizationQualitySummary originalSummary =
+    toOptimizationQualitySummary(
+      *originalEvaluated.report, active.preOptimizationMesh->meshRevision);
+  const domain::MeshOptimizationQualitySummary optimizedSummary =
+    toOptimizationQualitySummary(*recomputed.report, 0);
+
+  domain::MeshOptimizationResult optimizationResult;
+  optimizationResult.request = optRequest;
+  optimizationResult.originalQuality = originalSummary;
+  optimizationResult.optimizedQuality = optimizedSummary;
+
+  if (domain::shouldRollBackMeshOptimization(originalSummary, optimizedSummary))
+  {
+    optimizationResult.rolledBack = true;
+    optimizationResult.resultingMeshRevision =
+      active.preOptimizationMesh->meshRevision;
+    if (!optimizedSummary.validForCommit)
+    {
+      optimizationResult.rollbackReason =
+        "Optimized mesh contains commit-blocking quality issues and was rolled back";
+    }
+    else if (optimizedSummary.totalIssueCount > originalSummary.totalIssueCount)
+    {
+      optimizationResult.rollbackReason =
+        "Optimization increased mesh quality issue count and was rolled back";
+    }
+    else
+    {
+      optimizationResult.rollbackReason =
+        "Optimization degraded a quality metric into the issue range and was rolled back";
+    }
+    return {
+      true,
+      {},
+      std::nullopt,
+      std::nullopt,
+      std::nullopt,
+      std::move(optimizationResult),
+    };
+  }
+
+  std::optional<mesh_quality::MeshQualityIssueDetails> issueElementDetails =
+    mesh_quality::buildMeshQualityIssueDetails(optimizedMesh, *recomputed.report);
+  if (!issueElementDetails)
+  {
+    return invalidArtifact(
+      "Cannot bind quality issue details to the optimized neutral mesh");
+  }
+  optimizationResult.rolledBack = false;
+  return {
+    true,
+    {},
+    std::move(optimizedMesh),
+    std::move(*quality.artifact),
+    std::move(*issueElementDetails),
+    std::move(optimizationResult),
   };
 }
 }
@@ -781,7 +1349,63 @@ public:
         "Meshing paths, job identity, revision, size budget, settings, or resource limits are invalid");
     }
 
-    active_ = ActiveJob{submission, revision};
+    ActiveJob active;
+    active.isOptimization = false;
+    active.submission = submission;
+    active.sourceGeometryRevision = revision;
+    active_ = std::move(active);
+    jobTimer_.start();
+    lastStage_ = "initializing";
+    startPreparation();
+    return std::nullopt;
+  }
+
+  std::optional<MeshingJobFailure> optimize(
+    const MeshOptimizationJobSubmission& submission)
+  {
+    const domain::GeometryRevision revision = projectState_.geometryRevision();
+    if (state_ != State::Idle)
+    {
+      return makeFailure(
+        MeshingJobFailureKind::AlreadyRunning,
+        submission.jobId,
+        revision,
+        "MESH_JOB_ALREADY_RUNNING",
+        "validating",
+        "This project already has an active mesh job");
+    }
+    const auto currentMesh = projectState_.currentMeshHandle();
+    if (!projectState_.isOwnerThread()
+      || projectState_.meshState() != domain::MeshState::Ready
+      || !currentMesh
+      || projectState_.meshRevision() == 0)
+    {
+      return makeFailure(
+        MeshingJobFailureKind::InvalidRequest,
+        submission.jobId,
+        revision,
+        "MESH_OPTIMIZATION_UNAVAILABLE",
+        "validating",
+        "A ready committed mesh is required before running mesh optimization");
+    }
+    if (!hasValidOptimizationSubmission(
+        submission, projectState_.meshRevision(), revision))
+    {
+      return makeFailure(
+        MeshingJobFailureKind::InvalidRequest,
+        submission.jobId,
+        revision,
+        "MESH_INPUT_INVALID",
+        "validating",
+        "Optimization job identity, revisions, settings, or resource limits are invalid");
+    }
+
+    ActiveJob active;
+    active.isOptimization = true;
+    active.optimizationSubmission = submission;
+    active.preOptimizationMesh = currentMesh;
+    active.sourceGeometryRevision = revision;
+    active_ = std::move(active);
     jobTimer_.start();
     lastStage_ = "initializing";
     startPreparation();
@@ -799,7 +1423,7 @@ public:
     {
       return makeFailure(
         MeshingJobFailureKind::InvalidRequest,
-        active_ ? active_->submission.jobId : QString{},
+        active_ ? active_->jobId() : QString{},
         active_ ? active_->sourceGeometryRevision : projectState_.geometryRevision(),
         "MESH_CANCELLATION_INVALID",
         "cancelling",
@@ -813,7 +1437,7 @@ public:
       {
         return makeFailure(
           MeshingJobFailureKind::InvalidRequest,
-          active_->submission.jobId,
+          active_->jobId(),
           active_->sourceGeometryRevision,
           failure->code,
           failure->stage,
@@ -823,7 +1447,7 @@ public:
     }
 
     cancellation_ = MeshingJobCancellation{
-      active_->submission.jobId,
+      active_->jobId(),
       active_->sourceGeometryRevision,
       cleanReason,
       lastStage_,
@@ -899,26 +1523,64 @@ private:
       && isSha256(submission.geometrySnapshotMapSha256);
   }
 
+  bool hasValidOptimizationSubmission(
+    const MeshOptimizationJobSubmission& submission,
+    domain::MeshRevision currentMeshRevision,
+    domain::GeometryRevision currentGeometryRevision) const
+  {
+    const QFileInfo workerInfo(configuration_.workerExecutable);
+    const QFileInfo backendInfo(configuration_.backendExecutable);
+    return currentGeometryRevision > 0
+      && currentMeshRevision > 0
+      && hasValidJobId(submission.jobId)
+      && domain::isValidMeshOptimizationRequest(submission.request)
+      && submission.request.targetMeshRevision == currentMeshRevision
+      && submission.request.sourceGeometryRevision == currentGeometryRevision
+      && domain::isValidMeshingResourceLimits(submission.resourceLimits)
+      && QDir::isAbsolutePath(configuration_.jobsRoot)
+      && QDir::isAbsolutePath(configuration_.workerExecutable)
+      && workerInfo.isFile()
+      && QDir::isAbsolutePath(configuration_.backendExecutable)
+      && backendInfo.isFile()
+      && !configuration_.mainBuildId.isEmpty();
+  }
+
   bool geometryIsCurrent() const
   {
-    return active_
-      && active_->sourceGeometryRevision == projectState_.geometryRevision();
+    if (!active_
+      || active_->sourceGeometryRevision != projectState_.geometryRevision())
+    {
+      return false;
+    }
+    if (active_->isOptimization)
+    {
+      return projectState_.meshState() == domain::MeshState::Ready
+        && active_->preOptimizationMesh != nullptr
+        && projectState_.meshRevision() == active_->preOptimizationMesh->meshRevision;
+    }
+    return true;
   }
 
   MeshingJobFailure staleFailure() const
   {
     return makeFailure(
       MeshingJobFailureKind::StaleGeometry,
-      active_->submission.jobId,
+      active_->jobId(),
       active_->sourceGeometryRevision,
       "MESH_RESULT_STALE",
       "completed",
-      "Geometry changed after this mesh job was submitted");
+      active_->isOptimization
+        ? "Geometry or committed mesh changed after this optimization job was submitted"
+        : "Geometry changed after this mesh job was submitted");
   }
 
   std::uint32_t attemptLimit() const noexcept
   {
-    return active_ && active_->submission.retryPolicy.automaticRetry
+    if (!active_ || active_->isOptimization)
+    {
+      return 1;
+    }
+    return active_->submission.retryPolicy.automaticRetry
       ? active_->submission.retryPolicy.maximumAttempts : 1;
   }
 
@@ -926,6 +1588,31 @@ private:
   {
     if (!active_)
     {
+      return;
+    }
+
+    active_->preparedJob.reset();
+    active_->workerResult.reset();
+    state_ = State::Preparing;
+
+    if (active_->isOptimization)
+    {
+      active_->attemptResourceLimits =
+        active_->optimizationSubmission.resourceLimits;
+      active_->workspace = QDir::cleanPath(
+        QDir(configuration_.jobsRoot).filePath(active_->jobId()));
+      const QString workspace = active_->workspace;
+      const QString jobId = active_->jobId();
+      const domain::MeshOptimizationRequest optRequest =
+        active_->optimizationSubmission.request;
+      const domain::MeshingResourceLimits resourceLimits =
+        active_->attemptResourceLimits;
+      const auto preMesh = active_->preOptimizationMesh;
+      preparationWatcher_.setFuture(
+        QtConcurrent::run([workspace, jobId, optRequest, resourceLimits, preMesh] {
+          return prepareOptimizationWorkspace(
+            workspace, jobId, optRequest, resourceLimits, preMesh);
+        }));
       return;
     }
 
@@ -944,7 +1631,7 @@ private:
       {
         finishFailure(makeFailure(
           MeshingJobFailureKind::WorkerFailure,
-          active_->submission.jobId,
+          active_->jobId(),
           active_->sourceGeometryRevision,
           "MESH_RESOURCE_LIMIT",
           "initializing",
@@ -963,9 +1650,6 @@ private:
           .arg(active_->attemptNumber);
     active_->workspace = QDir::cleanPath(
       QDir(configuration_.jobsRoot).filePath(workspaceName));
-    active_->preparedJob.reset();
-    active_->workerResult.reset();
-    state_ = State::Preparing;
     const meshing::GmshSnapshotJobWorkspaceRequest request{
       active_->workspace,
       active_->submission.geometrySnapshotBrep,
@@ -1002,7 +1686,7 @@ private:
     {
       finishFailure(makeFailure(
         MeshingJobFailureKind::WorkspacePreparationFailed,
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         "MESH_WORKSPACE_PREPARATION_FAILED",
         "initializing",
@@ -1022,16 +1706,21 @@ private:
       configuration_.workerExecutable,
       configuration_.backendExecutable,
       active_->preparedJob->workspace,
-      active_->submission.jobId,
+      active_->jobId(),
       active_->sourceGeometryRevision,
       configuration_.mainBuildId,
       active_->attemptResourceLimits,
+      active_->isOptimization
+        ? meshing::GmshWorkerJobKind::Optimize
+        : meshing::GmshWorkerJobKind::Generate,
+      active_->isOptimization && active_->preOptimizationMesh
+        ? active_->preOptimizationMesh->meshRevision : 0,
     });
     if (startFailure)
     {
       finishFailure(makeFailure(
         MeshingJobFailureKind::WorkerFailure,
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         startFailure->code,
         startFailure->stage,
@@ -1050,7 +1739,7 @@ private:
       if (state_ == State::Running)
       {
         emit owner_->progressChanged({
-          active_->submission.jobId,
+          active_->jobId(),
           active_->sourceGeometryRevision,
           progress.stage,
           progress.percent,
@@ -1082,7 +1771,11 @@ private:
     lastStage_ = "writing-result";
     const ActiveJob active = *active_;
     validationWatcher_.setFuture(
-      QtConcurrent::run([active] { return validateArtifacts(active); }));
+      QtConcurrent::run([active] {
+        return active.isOptimization
+          ? validateOptimizationArtifacts(active)
+          : validateArtifacts(active);
+      }));
   }
 
   void workerFailed(const meshing::GmshWorkerFailure& failure)
@@ -1098,6 +1791,7 @@ private:
       return;
     }
     if (state_ == State::Running
+      && !active_->isOptimization
       && failure.retryable
       && active_->attemptNumber < attemptLimit())
     {
@@ -1105,7 +1799,7 @@ private:
       ++active_->attemptNumber;
       lastStage_ = "retrying";
       emit owner_->progressChanged({
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         lastStage_,
         std::nullopt,
@@ -1119,7 +1813,7 @@ private:
     }
     finishFailure(makeFailure(
       MeshingJobFailureKind::WorkerFailure,
-      active_->submission.jobId,
+      active_->jobId(),
       active_->sourceGeometryRevision,
       failure.code,
       failure.stage,
@@ -1162,11 +1856,93 @@ private:
     {
       finishFailure(makeFailure(
         MeshingJobFailureKind::OutputValidationFailed,
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         "MESH_OUTPUT_CORRUPT",
         "writing-result",
         validation.detail));
+      return;
+    }
+
+    if (active_->isOptimization)
+    {
+      if (!validation.optimizationResult)
+      {
+        finishFailure(makeFailure(
+          MeshingJobFailureKind::OutputValidationFailed,
+          active_->jobId(),
+          active_->sourceGeometryRevision,
+          "MESH_OUTPUT_CORRUPT",
+          "writing-result",
+          "Optimization verification did not produce an optimization summary"));
+        return;
+      }
+
+      const auto& prepared = *active_->preparedJob;
+      const auto& worker = *active_->workerResult;
+      domain::MeshOptimizationResult optimizationResult =
+        std::move(*validation.optimizationResult);
+      std::shared_ptr<AcceptedMeshQuality> acceptedQuality;
+
+      if (!optimizationResult.rolledBack)
+      {
+        if (!validation.mesh || !validation.quality
+          || !validation.issueElementDetails)
+        {
+          finishFailure(makeFailure(
+            MeshingJobFailureKind::OutputValidationFailed,
+            active_->jobId(),
+            active_->sourceGeometryRevision,
+            "MESH_OUTPUT_CORRUPT",
+            "writing-result",
+            "Verified optimization output did not retain mesh and quality data"));
+          return;
+        }
+        acceptedQuality = makeAcceptedMeshQuality(
+          std::move(*validation.quality),
+          std::move(*validation.issueElementDetails),
+          0);
+        lastStage_ = "committing";
+        if (!projectState_.commitMesh(std::move(*validation.mesh)))
+        {
+          finishFailure(makeFailure(
+            MeshingJobFailureKind::ProjectCommitFailed,
+            active_->jobId(),
+            active_->sourceGeometryRevision,
+            "MESH_COMMIT_REJECTED",
+            "committing",
+            "Project state rejected the optimized Worker mesh"));
+          return;
+        }
+        const domain::MeshRevision committedMeshRevision =
+          projectState_.meshRevision();
+        acceptedQuality->meshRevision = committedMeshRevision;
+        optimizationResult.resultingMeshRevision = committedMeshRevision;
+        optimizationResult.optimizedQuality.meshRevision = committedMeshRevision;
+      }
+
+      MeshOptimizationJobResult optJobResult{
+        active_->jobId(),
+        prepared.workspace,
+        prepared.resultPath,
+        prepared.meshPath,
+        worker.meshSha256.toLower(),
+        prepared.meshBinaryPath,
+        worker.meshBinarySha256.toLower(),
+        prepared.qualityPath,
+        worker.qualitySha256.toLower(),
+        std::move(optimizationResult),
+        std::move(acceptedQuality),
+        worker.nodeCount,
+        worker.triangleCount,
+        worker.tetrahedronCount,
+        static_cast<std::uint64_t>(std::max<qint64>(0, jobTimer_.elapsed())),
+        active_->peakWorkingSetBytes,
+      };
+      state_ = State::Idle;
+      active_.reset();
+      cancellation_.reset();
+      emit owner_->optimizationCompleted(optJobResult);
       return;
     }
 
@@ -1175,7 +1951,7 @@ private:
     {
       finishFailure(makeFailure(
         MeshingJobFailureKind::OutputValidationFailed,
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         "MESH_OUTPUT_CORRUPT",
         "writing-result",
@@ -1193,7 +1969,7 @@ private:
     {
       finishFailure(makeFailure(
         MeshingJobFailureKind::ProjectCommitFailed,
-        active_->submission.jobId,
+        active_->jobId(),
         active_->sourceGeometryRevision,
         "MESH_COMMIT_REJECTED",
         "committing",
@@ -1304,6 +2080,12 @@ std::optional<MeshingJobFailure> MeshingJobController::submit(
   const MeshingJobSubmission& submission)
 {
   return implementation_->submit(submission);
+}
+
+std::optional<MeshingJobFailure> MeshingJobController::optimize(
+  const MeshOptimizationJobSubmission& submission)
+{
+  return implementation_->optimize(submission);
 }
 
 std::optional<MeshingJobFailure> MeshingJobController::cancel(

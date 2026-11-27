@@ -171,6 +171,46 @@ int main()
       [](const auto& value) { return value.IsNull(); }),
     "quality preparation rejects an invalid threshold profile");
 
+  const cceda::mesh_quality::MeshQualityThresholdProfile volumeProfile{
+    "volume-test/1",
+    {{cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian,
+      {0.3, 0.1}}},
+  };
+  const auto invertedVolumeColored = cceda::visualization::buildOccQualityVolumeTriangulations(
+    makeCommittedMesh(),
+    cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian,
+    volumeProfile);
+  expect(cceda::visualization::isVolumeQualityMetric(
+      cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian)
+      && !cceda::visualization::isVolumeQualityMetric(
+        cceda::mesh_quality::MeshQualityMetric::TriangleArea),
+    "volume quality metric classifier distinguishes Triangle3 and Tetrahedron4 metrics");
+  expect(!invertedVolumeColored.at(static_cast<std::size_t>(
+      cceda::mesh_quality::MeshQualityBand::Critical)).IsNull()
+      && invertedVolumeColored.at(static_cast<std::size_t>(
+        cceda::mesh_quality::MeshQualityBand::Critical))->NbTriangles() == 4,
+    "an inverted tetrahedron renders in the Critical band");
+
+  cceda::domain::MeshModel positiveMesh = makeCommittedMesh();
+  positiveMesh.elements[1].nodeIds = {42, 10, 900, 901};
+  const auto volumeColored = cceda::visualization::buildOccQualityVolumeTriangulations(
+    positiveMesh,
+    cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian,
+    volumeProfile);
+  expect(!volumeColored.at(static_cast<std::size_t>(
+      cceda::mesh_quality::MeshQualityBand::Good)).IsNull()
+      && volumeColored.at(static_cast<std::size_t>(
+        cceda::mesh_quality::MeshQualityBand::Good))->NbTriangles() == 4,
+    "a single good tetrahedron renders its 4 exterior boundary triangles");
+
+  const auto signedVolumeColored = cceda::visualization::buildOccQualityVolumeTriangulations(
+    positiveMesh,
+    cceda::mesh_quality::MeshQualityMetric::TetrahedronSignedVolume,
+    {"signed-volume-test/1", {}});
+  expect(!signedVolumeColored.at(static_cast<std::size_t>(
+      cceda::mesh_quality::MeshQualityBand::Good)).IsNull(),
+    "signed-volume positive-required metric classifies valid tetrahedra without explicit boundaries");
+
   const auto repository = std::make_shared<cceda::geometry::OccGeometryRepository>();
   cceda::visualization::OccViewportController controller(repository);
   const cceda::visualization::PreparedMeshPresentationPtr prepared =
@@ -191,6 +231,13 @@ int main()
     "the viewport contract accepts revision-bound quality coloring preparation");
   expect(!controller.displayMeshPresentation(prepared),
     "display fails closed before the viewport has a native window");
+
+  controller.setGeometryDisplayMode(cceda::visualization::GeometryDisplayMode::Wireframe);
+  controller.setGeometryTransparent(true);
+  expect(!controller.pickGeometryAt(10, 10).has_value(),
+    "picking fails closed before the viewport has a native window");
+  controller.highlight(1, "missing");
+
 
   cceda::domain::MeshModel invalidMesh = makeCommittedMesh();
   invalidMesh.elements.front().nodeIds[0] = 999999;

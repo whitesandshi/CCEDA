@@ -133,6 +133,42 @@ std::optional<domain::MeshGenerationSettings> parseMeshingSettings(
     : std::nullopt;
 }
 
+std::optional<domain::MeshOptimizationRequest> parseOptimizationSettings(
+  const QJsonObject& object,
+  domain::MeshRevision targetMeshRevision,
+  domain::GeometryRevision sourceGeometryRevision)
+{
+  if (object.size() != 2
+    || !object.value("mode").isString()
+    || !object.value("maximumThreads").isDouble())
+  {
+    return std::nullopt;
+  }
+  const qint64 threads = object.value("maximumThreads").toInteger(-1);
+  const QString modeId = object.value("mode").toString();
+  const std::optional<domain::MeshOptimizationMode> mode =
+    modeId == "standard"
+      ? std::optional(domain::MeshOptimizationMode::Standard)
+      : modeId == "multi-pass"
+        ? std::optional(domain::MeshOptimizationMode::MultiPass)
+        : std::nullopt;
+  if (!mode || threads < 0
+    || threads > static_cast<qint64>(domain::MaximumMeshingThreads)
+    || object.value("maximumThreads").toDouble() != static_cast<double>(threads))
+  {
+    return std::nullopt;
+  }
+  domain::MeshOptimizationRequest request{
+    targetMeshRevision,
+    sourceGeometryRevision,
+    *mode,
+    static_cast<std::uint32_t>(threads),
+  };
+  return domain::isValidMeshOptimizationRequest(request)
+    ? std::optional<domain::MeshOptimizationRequest>(request)
+    : std::nullopt;
+}
+
 std::optional<domain::MeshingResourceLimits> parseResourceLimits(
   const QJsonObject& object)
 {
@@ -319,6 +355,8 @@ public:
     }
     if (request.jobId.isEmpty() || request.mainBuildId.isEmpty()
       || request.sourceGeometryRevision == 0
+      || (request.jobKind == GmshWorkerJobKind::Optimize
+        && request.targetMeshRevision == 0)
       || !domain::isValidMeshingResourceLimits(request.resourceLimits)
       || !QDir::isAbsolutePath(request.workspace)
       || !QFileInfo(request.workspace).isDir()
@@ -563,7 +601,9 @@ private:
         || !contains(capabilities.value("elementTypes").toArray(), "Triangle3")
         || !contains(capabilities.value("elementTypes").toArray(), "Tetrahedron4")
         || !contains(capabilities.value("modes").toArray(), "independent-solids")
-        || !capabilities.value("quality").toBool(false))
+        || !capabilities.value("quality").toBool(false)
+        || (request_.jobKind == GmshWorkerJobKind::Optimize
+          && !capabilities.value("optimization").toBool(false)))
       {
         fail(protocolFailure("The first Worker message must be a compatible Gmsh hello"));
         return false;
@@ -696,8 +736,6 @@ private:
         payload.value("geometryMapResultSha256").toString();
       const QString qualitySha256 =
         payload.value("qualitySha256").toString();
-      const auto effectiveSettings = parseMeshingSettings(
-        payload.value("effectiveSettings").toObject());
       const auto effectiveResourceLimits = parseResourceLimits(
         payload.value("effectiveResourceLimits").toObject());
       const QJsonObject statistics = payload.value("statistics").toObject();
@@ -705,6 +743,26 @@ private:
         nonNegativeInteger(statistics.value("elapsedMilliseconds"));
       const auto peakWorkingSetBytes =
         nonNegativeInteger(statistics.value("peakWorkingSetBytes"));
+      std::optional<domain::MeshGenerationSettings> effectiveSettings;
+      std::optional<domain::MeshOptimizationRequest> effectiveOptimization;
+      if (request_.jobKind == GmshWorkerJobKind::Generate)
+      {
+        effectiveSettings = parseMeshingSettings(
+          payload.value("effectiveSettings").toObject());
+      }
+      else
+      {
+        const qint64 targetMeshRev = payload.value("targetMeshRevision").toInteger(-1);
+        if (targetMeshRev > 0
+          && static_cast<domain::MeshRevision>(targetMeshRev)
+            == request_.targetMeshRevision)
+        {
+          effectiveOptimization = parseOptimizationSettings(
+            payload.value("effectiveOptimization").toObject(),
+            request_.targetMeshRevision,
+            request_.sourceGeometryRevision);
+        }
+      }
       if (revision <= 0
         || static_cast<domain::GeometryRevision>(revision)
           != request_.sourceGeometryRevision
@@ -713,7 +771,8 @@ private:
         || !isSha256(meshSha256)
         || !isSha256(meshBinarySha256)
         || !isSha256(qualitySha256)
-        || !effectiveSettings
+        || (request_.jobKind == GmshWorkerJobKind::Generate && !effectiveSettings)
+        || (request_.jobKind == GmshWorkerJobKind::Optimize && !effectiveOptimization)
         || !effectiveResourceLimits
         || !sameResourceLimits(*effectiveResourceLimits, request_.resourceLimits)
         || statistics.size() != 2
@@ -739,8 +798,9 @@ private:
         static_cast<std::uint64_t>(tetrahedra),
         *elapsedMilliseconds,
         *peakWorkingSetBytes,
-        *effectiveSettings,
+        effectiveSettings.value_or(domain::MeshGenerationSettings{}),
         *effectiveResourceLimits,
+        effectiveOptimization,
       };
       return true;
     }

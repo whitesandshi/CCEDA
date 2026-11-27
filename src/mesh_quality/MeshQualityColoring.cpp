@@ -59,6 +59,30 @@ approvedThresholdProfiles() noexcept
         },
       },
     },
+    {
+      "volume-balanced/1",
+      "Volume balanced",
+      {
+        "volume-balanced/1",
+        {
+          {MeshQualityMetric::TetrahedronAspectRatio, {3.0, 6.0}},
+          {MeshQualityMetric::TetrahedronMinimumDihedralAngle, {15.0, 5.0}},
+          {MeshQualityMetric::TetrahedronScaledJacobian, {0.3, 0.1}},
+        },
+      },
+    },
+    {
+      "volume-strict/1",
+      "Volume strict",
+      {
+        "volume-strict/1",
+        {
+          {MeshQualityMetric::TetrahedronAspectRatio, {2.0, 4.0}},
+          {MeshQualityMetric::TetrahedronMinimumDihedralAngle, {25.0, 15.0}},
+          {MeshQualityMetric::TetrahedronScaledJacobian, {0.5, 0.25}},
+        },
+      },
+    },
   };
   return presets;
 }

@@ -12,18 +12,45 @@
 
 namespace cceda::ui
 {
+bool isPresetThresholdMetric(mesh_quality::MeshQualityMetric metric) noexcept
+{
+  using Metric = mesh_quality::MeshQualityMetric;
+  return metric == Metric::TriangleAspectRatio
+    || metric == Metric::TriangleMinimumAngle
+    || metric == Metric::TriangleMaximumAngle
+    || metric == Metric::TetrahedronAspectRatio
+    || metric == Metric::TetrahedronMinimumDihedralAngle
+    || metric == Metric::TetrahedronScaledJacobian;
+}
+
 void QualityInspectionPanel::createColoringControls(QVBoxLayout* layout)
 {
   auto* form = new QFormLayout;
   coloringPreset_ = new QComboBox(this);
   coloringPreset_->setObjectName("qualityColorPreset");
-  coloringPreset_->setAccessibleName(tr("Approved surface quality threshold preset"));
+  coloringPreset_->setAccessibleName(tr("Approved quality threshold preset"));
   coloringPreset_->addItem(tr("Custom thresholds"), QString{});
   for (const mesh_quality::MeshQualityThresholdPreset& preset
     : mesh_quality::approvedThresholdProfiles())
   {
-    coloringPreset_->addItem(
-      QString::fromStdString(preset.displayName), QString::fromStdString(preset.id));
+    QString label = QString::fromStdString(preset.displayName);
+    if (preset.id == "surface-balanced/1")
+    {
+      label = tr("Surface balanced");
+    }
+    else if (preset.id == "surface-strict/1")
+    {
+      label = tr("Surface strict");
+    }
+    else if (preset.id == "volume-balanced/1")
+    {
+      label = tr("Volume balanced");
+    }
+    else if (preset.id == "volume-strict/1")
+    {
+      label = tr("Volume strict");
+    }
+    coloringPreset_->addItem(label, QString::fromStdString(preset.id));
   }
   coloringMetric_ = new QComboBox(this);
   coloringMetric_->setObjectName("qualityColorMetric");
@@ -32,7 +59,9 @@ void QualityInspectionPanel::createColoringControls(QVBoxLayout* layout)
   using Metric = mesh_quality::MeshQualityMetric;
   for (const auto metric : {Metric::TriangleArea, Metric::TriangleAspectRatio,
          Metric::TriangleMinimumAngle, Metric::TriangleMaximumAngle,
-         Metric::TriangleNormalConsistent})
+         Metric::TriangleNormalConsistent,
+         Metric::TetrahedronSignedVolume, Metric::TetrahedronAspectRatio,
+         Metric::TetrahedronMinimumDihedralAngle, Metric::TetrahedronScaledJacobian})
   {
     const auto id = mesh_quality::stableMetricId(metric);
     coloringMetric_->addItem(QString::fromUtf8(id.data(), id.size()), static_cast<int>(metric));
@@ -134,12 +163,21 @@ QualityInspectionPanel::coloringRequest() const
     {
       return std::nullopt;
     }
+    const auto direction = mesh_quality::metricDirection(request.metric);
+    const bool needsNumeric = direction != mesh_quality::MeshQualityDirection::TrueRequired
+      && direction != mesh_quality::MeshQualityDirection::PositiveRequired;
+    if (needsNumeric && !mesh_quality::thresholdFor(*preset, request.metric).has_value())
+    {
+      return std::nullopt;
+    }
     request.profile = *preset;
   }
   else
   {
     request.profile.id = "workbench-explicit/1";
-    if (request.metric == mesh_quality::MeshQualityMetric::TriangleNormalConsistent)
+    const auto direction = mesh_quality::metricDirection(request.metric);
+    if (direction == mesh_quality::MeshQualityDirection::TrueRequired
+      || direction == mesh_quality::MeshQualityDirection::PositiveRequired)
     {
       return request;
     }
@@ -166,15 +204,35 @@ void QualityInspectionPanel::setColoringAvailable(bool available)
 void QualityInspectionPanel::updateColoringControls()
 {
   const int selected = coloringMetric_->currentData().toInt();
+  const auto metric = static_cast<mesh_quality::MeshQualityMetric>(selected);
+  const auto direction = selected >= 0
+    ? mesh_quality::metricDirection(metric)
+    : mesh_quality::MeshQualityDirection::TrueRequired;
   const bool numeric = selected >= 0
-    && selected != static_cast<int>(mesh_quality::MeshQualityMetric::TriangleNormalConsistent);
+    && direction != mesh_quality::MeshQualityDirection::TrueRequired
+    && direction != mesh_quality::MeshQualityDirection::PositiveRequired;
+  const bool presetCapable = selected < 0 || isPresetThresholdMetric(metric);
+  if (!presetCapable && !coloringPreset_->currentData().toString().isEmpty())
+  {
+    const QSignalBlocker blocker(coloringPreset_);
+    coloringPreset_->setCurrentIndex(0);
+  }
+  else if (selected >= 0 && !coloringPreset_->currentData().toString().isEmpty())
+  {
+    const auto profile = mesh_quality::findApprovedThresholdProfile(
+      coloringPreset_->currentData().toString().toStdString());
+    if (!profile || !mesh_quality::thresholdFor(*profile, metric).has_value())
+    {
+      const QSignalBlocker blocker(coloringPreset_);
+      coloringPreset_->setCurrentIndex(0);
+    }
+  }
   coloringMetric_->setEnabled(coloringAvailable_);
-  coloringPreset_->setEnabled(coloringAvailable_);
+  coloringPreset_->setEnabled(coloringAvailable_ && presetCapable);
   warningBoundary_->setEnabled(coloringAvailable_ && numeric);
   criticalBoundary_->setEnabled(coloringAvailable_ && numeric);
   applyColoring_->setEnabled(coloringAvailable_ && (selected < 0 || coloringRequest().has_value()));
-  const bool higher = numeric && mesh_quality::metricDirection(
-    static_cast<mesh_quality::MeshQualityMetric>(selected)) == mesh_quality::MeshQualityDirection::HigherIsBetter;
+  const bool higher = numeric && direction == mesh_quality::MeshQualityDirection::HigherIsBetter;
   applyColoring_->setToolTip(numeric
     ? (higher ? tr("Critical boundary must be less than warning boundary")
               : tr("Warning boundary must be less than critical boundary"))
@@ -197,6 +255,12 @@ void QualityInspectionPanel::showAppliedColoring(bool succeeded)
   if (request->metric == mesh_quality::MeshQualityMetric::TriangleNormalConsistent)
   {
     coloringLegend_->setText(tr("Applied normal consistency — Green: consistent | Red: inconsistent | Gray: unavailable"));
+    return;
+  }
+  if (request->metric == mesh_quality::MeshQualityMetric::TetrahedronSignedVolume)
+  {
+    coloringLegend_->setText(tr("Applied %1 — Green: positive | Red: non-positive | Gray: unavailable")
+      .arg(coloringMetric_->currentText()));
     return;
   }
   const auto thresholds = mesh_quality::thresholdFor(

@@ -49,6 +49,9 @@ public:
     domain::MeshElementId elementId) override;
   void fitAll() override;
   void setIsometric() override;
+  void setGeometryDisplayMode(GeometryDisplayMode mode) override;
+  void setGeometryTransparent(bool transparent) override;
+  [[nodiscard]] std::optional<std::string> pickGeometryAt(int x, int y) override;
   void highlight(domain::GeometryRevision revision, std::string_view geometryId) override;
   void startRotation(int x, int y) override;
   void rotate(int x, int y) override;
@@ -69,12 +72,14 @@ private:
   occ::handle<WNT_Window> window_;
   occ::handle<AIS_InteractiveContext> context_;
   std::unordered_map<std::string, occ::handle<AIS_Shape>> presentations_;
-  occ::handle<AIS_Shape> solidHighlight_;
+  occ::handle<AIS_Shape> subshapeHighlight_;
   occ::handle<AIS_Triangulation> meshPresentation_;
   occ::handle<AIS_Triangulation> meshIssuesPresentation_;
   std::array<occ::handle<AIS_Triangulation>, 4> meshQualityPresentations_{};
   occ::handle<AIS_Triangulation> meshElementHighlight_;
   PreparedMeshPresentationPtr displayedMeshPresentation_;
+  GeometryDisplayMode geometryDisplayMode_ = GeometryDisplayMode::Shaded;
+  bool geometryTransparent_ = false;
   bool meshVisible_ = false;
   bool qualityColoring_ = false;
   bool issueElementsOnly_ = false;

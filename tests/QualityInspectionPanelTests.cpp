@@ -218,8 +218,10 @@ int main(int argc, char* argv[])
   {
     return EXIT_FAILURE;
   }
-  expect(preset->findData("surface-balanced/1") >= 0,
-    "approved surface presets are available in the quality panel");
+  expect(preset->findData("surface-balanced/1") >= 0
+      && preset->findData("volume-balanced/1") >= 0
+      && preset->findData("volume-strict/1") >= 0,
+    "approved surface and volume presets are available in the quality panel");
   expect(!apply->isEnabled(), "empty quality cannot request colors");
   panel.showQuality(cleanQuality);
   panel.setColoringAvailable(true);
@@ -253,6 +255,27 @@ int main(int argc, char* argv[])
   expect(apply->isEnabled(), "lower-is-better boundaries are accepted");
   metric->setCurrentIndex(5);
   expect(apply->isEnabled() && !warning->isEnabled(), "boolean coloring requires no numeric boundary");
+  metric->setCurrentIndex(6);
+  expect(apply->isEnabled() && !warning->isEnabled() && !preset->isEnabled()
+      && panel.coloringRequest().has_value(),
+    "signed-volume positive-required coloring needs no numeric boundary and disables surface presets");
+  metric->setCurrentIndex(9);
+  expect(!apply->isEnabled() && warning->isEnabled() && preset->isEnabled(),
+    "scaled-jacobian volume coloring enables volume presets and requires thresholds when custom");
+  preset->setCurrentIndex(preset->findData("volume-balanced/1"));
+  expect(warning->text() == "0.3" && critical->text() == "0.1"
+      && apply->isEnabled() && panel.coloringRequest().has_value(),
+    "selecting volume-balanced/1 fills scaled-jacobian thresholds and enables coloring");
+  warning->setText("0.4");
+  critical->setText("0.15");
+  expect(preset->currentIndex() == 0 && apply->isEnabled() && panel.coloringRequest().has_value(),
+    "editing volume boundaries switches back to custom thresholds and enables coloring");
+  auto* mismatch = panel.findChild<QLabel*>("qualitySettingsMismatch");
+  expect(mismatch && mismatch->isHidden(), "settings mismatch banner starts hidden");
+  panel.setSettingsMismatch(true);
+  expect(mismatch && !mismatch->isHidden(), "settings mismatch banner shows when flagged on a ready report");
+  panel.setSettingsMismatch(false);
+  expect(mismatch && mismatch->isHidden(), "settings mismatch banner hides when cleared");
   metric->setCurrentIndex(0);
   expect(apply->isEnabled() && !panel.coloringRequest(), "uniform display can be restored");
   panel.clearQuality();

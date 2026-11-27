@@ -5,6 +5,7 @@
 
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <QDateTime>
 #include <QDir>
 #include <QSignalBlocker>
 #include <QStatusBar>
@@ -21,7 +22,7 @@ namespace cceda::ui
 void MainWindow::startMeshing()
 {
   if (meshingActive_ || importProgress_ || projectProgress_ || meshPresentationPending_ ||
-      snapshotService_ == nullptr || meshingController_ == nullptr)
+      healingActive_ || snapshotService_ == nullptr || meshingController_ == nullptr)
   {
     return;
   }
@@ -44,6 +45,10 @@ void MainWindow::startMeshing()
   }
 
   pendingMeshJobId_ = "mesh-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  pendingMeshStartedAtUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+  pendingMeshJobKind_ = domain::MeshJobKind::Generate;
+  pendingMeshSettings_ = currentPanelMeshSettings();
+  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(*pendingMeshSettings_);
   snapshotDirectory_ = std::move(snapshotDirectory);
   snapshotCancellationRequested_ = false;
   lastMeshingStage_.clear();
@@ -51,6 +56,7 @@ void MainWindow::startMeshing()
   qualityPanel_->setColoringAvailable(false);
   updateMeshExportAction();
   generateMeshAction_->setEnabled(false);
+  optimizeMeshAction_->setEnabled(false);
   cancelMeshAction_->setEnabled(true);
   outputTabs_->setCurrentWidget(meshingPanel_);
   meshingPanel_->showPreparing();
@@ -66,6 +72,111 @@ void MainWindow::startMeshing()
   const auto service = snapshotService_;
   snapshotWatcher_.setFuture(
       QtConcurrent::run([service, request] { return service->createSnapshot(request); }));
+}
+
+void MainWindow::startMeshOptimization()
+{
+  if (meshingActive_ || importProgress_ || projectProgress_ || meshPresentationPending_
+      || healingActive_ || meshingController_ == nullptr
+      || (meshExportController_ != nullptr && meshExportController_->isRunning()))
+  {
+    return;
+  }
+  if (projectState_.meshState() != domain::MeshState::Ready
+      || projectState_.currentMesh() == nullptr
+      || projectState_.meshRevision() == 0)
+  {
+    meshingPanel_->showFailure(tr("MESH_OPTIMIZATION_UNAVAILABLE"),
+                               tr("Generate a valid current mesh before optimizing."));
+    return;
+  }
+
+  meshingPanel_->commitSettingsEdits();
+  pendingMeshJobId_ = "opt-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  pendingMeshStartedAtUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+  pendingMeshJobKind_ = domain::MeshJobKind::Optimize;
+  pendingMeshSettings_.reset();
+  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(currentPanelMeshSettings());
+  snapshotCancellationRequested_ = false;
+  lastMeshingStage_.clear();
+  meshingActive_ = true;
+  qualityPanel_->setColoringAvailable(false);
+  updateMeshExportAction();
+  generateMeshAction_->setEnabled(false);
+  optimizeMeshAction_->setEnabled(false);
+  cancelMeshAction_->setEnabled(true);
+  outputTabs_->setCurrentWidget(meshingPanel_);
+  meshingPanel_->showOptimizingPreparing();
+  statusBar()->showMessage(tr("Preparing mesh optimization..."));
+  appendLog(tr("Mesh optimization started: %1").arg(pendingMeshJobId_));
+
+  const application::MeshOptimizationJobSubmission submission{
+      pendingMeshJobId_,
+      {
+          projectState_.meshRevision(),
+          projectState_.geometryRevision(),
+          domain::MeshOptimizationMode::Standard,
+          meshingPanel_->settings().maximumThreads,
+      },
+      meshingPanel_->resourceLimits(),
+  };
+  if (const auto failure = meshingController_->optimize(submission))
+  {
+    meshingFailed(*failure);
+  }
+}
+
+void MainWindow::optimizationCompleted(
+  const application::MeshOptimizationJobResult& result)
+{
+  meshingPanel_->showOptimizationResult(result);
+  domain::MeshJobSummary summary;
+  summary.jobId = result.jobId.toStdString();
+  summary.kind = domain::MeshJobKind::Optimize;
+  summary.startedAtUtc = pendingMeshStartedAtUtc_.isEmpty()
+    ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()
+    : pendingMeshStartedAtUtc_.toStdString();
+  summary.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString();
+  summary.sourceGeometryRevision = result.optimization.request.sourceGeometryRevision;
+  summary.resultingMeshRevision = result.optimization.resultingMeshRevision;
+  summary.outcome = result.optimization.rolledBack
+    ? domain::MeshJobOutcome::RolledBack : domain::MeshJobOutcome::Succeeded;
+  summary.settingsDigest = pendingMeshSettingsDigest_;
+  summary.attemptCount = 1;
+  summary.nodeCount = result.nodeCount;
+  summary.triangleCount = result.triangleCount;
+  summary.tetrahedronCount = result.tetrahedronCount;
+  summary.elapsedMilliseconds = result.elapsedMilliseconds;
+  summary.peakWorkingSetBytes = result.peakWorkingSetBytes;
+  if (result.optimization.rolledBack)
+  {
+    summary.errorCode = "MESH_OPTIMIZATION_ROLLED_BACK";
+  }
+  recordMeshTaskSummary(std::move(summary));
+  if (result.optimization.rolledBack)
+  {
+    const QString reason = result.optimization.rollbackReason.empty()
+      ? tr("Optimization degraded mesh quality.")
+      : QString::fromStdString(result.optimization.rollbackReason);
+    statusBar()->showMessage(tr("Optimization rolled back: original mesh preserved"));
+    appendLog(tr("Mesh optimization rolled back (revision %1 preserved): %2")
+                  .arg(result.optimization.resultingMeshRevision)
+                  .arg(reason));
+    finishMeshingTask();
+    return;
+  }
+
+  setProjectDirty(true);
+  displayAcceptedQuality(result.quality);
+  updateSettingsMismatchMarkers();
+  appendLog(tr("Mesh optimized: revision %1 -> %2, %3 nodes, %4 triangles, %5 tetrahedra")
+                .arg(result.optimization.request.targetMeshRevision)
+                .arg(result.optimization.resultingMeshRevision)
+                .arg(static_cast<qulonglong>(result.nodeCount))
+                .arg(static_cast<qulonglong>(result.triangleCount))
+                .arg(static_cast<qulonglong>(result.tetrahedronCount)));
+  finishMeshingTask();
+  prepareCurrentMeshPresentation();
 }
 
 void MainWindow::snapshotFinished()
@@ -162,8 +273,35 @@ void MainWindow::cancelMeshing()
 void MainWindow::meshingSucceeded(const application::ExperimentalMeshingJobResult& result)
 {
   meshingPanel_->showSucceeded(result);
+  if (pendingMeshSettings_)
+  {
+    committedMeshSettings_ = pendingMeshSettings_;
+  }
+  else
+  {
+    committedMeshSettings_ = currentPanelMeshSettings();
+  }
+  domain::MeshJobSummary summary;
+  summary.jobId = result.jobId.toStdString();
+  summary.kind = domain::MeshJobKind::Generate;
+  summary.startedAtUtc = pendingMeshStartedAtUtc_.isEmpty()
+    ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()
+    : pendingMeshStartedAtUtc_.toStdString();
+  summary.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString();
+  summary.sourceGeometryRevision = result.sourceGeometryRevision;
+  summary.resultingMeshRevision = result.committedMeshRevision;
+  summary.outcome = domain::MeshJobOutcome::Succeeded;
+  summary.settingsDigest = pendingMeshSettingsDigest_;
+  summary.attemptCount = result.attemptCount;
+  summary.nodeCount = result.nodeCount;
+  summary.triangleCount = result.triangleCount;
+  summary.tetrahedronCount = result.tetrahedronCount;
+  summary.elapsedMilliseconds = result.elapsedMilliseconds;
+  summary.peakWorkingSetBytes = result.peakWorkingSetBytes;
+  recordMeshTaskSummary(std::move(summary));
   setProjectDirty(true);
   displayAcceptedQuality(result.quality);
+  updateSettingsMismatchMarkers();
   appendLog(tr("Mesh committed: revision %1, %2 nodes, %3 triangles, %4 tetrahedra")
                 .arg(result.committedMeshRevision)
                 .arg(static_cast<qulonglong>(result.nodeCount))
@@ -199,6 +337,7 @@ void MainWindow::prepareCurrentMeshPresentation()
   }
 
   generateMeshAction_->setEnabled(false);
+  optimizeMeshAction_->setEnabled(false);
   meshingPanel_->setGenerationBlocked(true);
   statusBar()->showMessage(tr("Preparing mesh surface..."));
   appendLog(tr("Preparing mesh surface for revision %1.").arg(mesh->meshRevision));
@@ -286,7 +425,7 @@ void MainWindow::setIssueElementsOnly(
 void MainWindow::meshPresentationFinished()
 {
   meshPresentationPending_ = false;
-  updateProjectActions();
+  updateMeshExportAction();
   meshingPanel_->setGenerationBlocked(false);
   generateMeshAction_->setEnabled(
     hasMeshableGeometry() && !meshingActive_ && !importWatcher_.isRunning());
@@ -337,6 +476,25 @@ void MainWindow::meshingFailed(const application::MeshingJobFailure& failure)
 {
   meshingPanel_->showFailure(
     failure.code, failure.detail, failure.attemptCount);
+  if (document_.revision > 0 && !pendingMeshJobId_.isEmpty())
+  {
+    domain::MeshJobSummary summary;
+    summary.jobId = failure.jobId.isEmpty()
+      ? pendingMeshJobId_.toStdString() : failure.jobId.toStdString();
+    summary.kind = pendingMeshJobKind_;
+    summary.startedAtUtc = pendingMeshStartedAtUtc_.isEmpty()
+      ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()
+      : pendingMeshStartedAtUtc_.toStdString();
+    summary.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString();
+    summary.sourceGeometryRevision = failure.sourceGeometryRevision > 0
+      ? failure.sourceGeometryRevision : document_.revision;
+    summary.outcome = failure.code == QLatin1String("MESH_WORKER_LOST")
+      ? domain::MeshJobOutcome::WorkerLost : domain::MeshJobOutcome::Failed;
+    summary.settingsDigest = pendingMeshSettingsDigest_;
+    summary.attemptCount = failure.attemptCount;
+    summary.errorCode = failure.code.toStdString();
+    recordMeshTaskSummary(std::move(summary));
+  }
   statusBar()->showMessage(tr("Meshing failed: %1").arg(failure.code));
   appendLog(tr("%1 [%2]: %3").arg(failure.code, failure.stage, failure.detail));
   finishMeshingTask();
@@ -345,9 +503,52 @@ void MainWindow::meshingFailed(const application::MeshingJobFailure& failure)
 void MainWindow::meshingCancelled(const application::MeshingJobCancellation& cancellation)
 {
   meshingPanel_->showCancelled(cancellation);
+  if (document_.revision > 0 && !pendingMeshJobId_.isEmpty())
+  {
+    domain::MeshJobSummary summary;
+    summary.jobId = cancellation.jobId.isEmpty()
+      ? pendingMeshJobId_.toStdString() : cancellation.jobId.toStdString();
+    summary.kind = pendingMeshJobKind_;
+    summary.startedAtUtc = pendingMeshStartedAtUtc_.isEmpty()
+      ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()
+      : pendingMeshStartedAtUtc_.toStdString();
+    summary.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString();
+    summary.sourceGeometryRevision = cancellation.sourceGeometryRevision > 0
+      ? cancellation.sourceGeometryRevision : document_.revision;
+    summary.outcome = domain::MeshJobOutcome::Cancelled;
+    summary.settingsDigest = pendingMeshSettingsDigest_;
+    summary.attemptCount = 1;
+    summary.errorCode = "MESH_CANCELLED";
+    recordMeshTaskSummary(std::move(summary));
+  }
   statusBar()->showMessage(tr("Meshing cancelled"));
   appendLog(tr("Meshing cancelled at %1: %2").arg(cancellation.stage, cancellation.reason));
   finishMeshingTask();
+}
+
+void MainWindow::recordMeshTaskSummary(domain::MeshJobSummary summary)
+{
+  domain::appendMeshJobSummary(meshTaskHistory_, std::move(summary));
+  meshingPanel_->setTaskHistory(meshTaskHistory_);
+}
+
+persistence::StoredMeshSettings MainWindow::currentPanelMeshSettings() const
+{
+  return {
+    meshingPanel_->mode(),
+    meshingPanel_->settings(),
+    meshingPanel_->resourceLimits(),
+    meshingPanel_->retryPolicy(),
+  };
+}
+
+void MainWindow::updateSettingsMismatchMarkers()
+{
+  const bool ready = projectState_.meshState() == domain::MeshState::Ready
+    && committedMeshSettings_.has_value();
+  const bool mismatched = ready && (currentPanelMeshSettings() != *committedMeshSettings_);
+  meshingPanel_->setSettingsMismatch(mismatched);
+  qualityPanel_->setSettingsMismatch(mismatched);
 }
 
 void MainWindow::finishMeshingTask()
@@ -360,6 +561,9 @@ void MainWindow::finishMeshingTask()
   cancelMeshAction_->setEnabled(false);
   snapshotDirectory_.reset();
   pendingMeshJobId_.clear();
+  pendingMeshStartedAtUtc_.clear();
+  pendingMeshSettingsDigest_.clear();
+  pendingMeshSettings_.reset();
   lastMeshingStage_.clear();
   updateMeshExportAction();
 }

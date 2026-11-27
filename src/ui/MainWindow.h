@@ -3,6 +3,8 @@
 #include "application/MeshExportJobController.h"
 #include "application/MeshingJobController.h"
 #include "domain/GeometryDocument.h"
+#include "domain/MeshTaskHistory.h"
+#include "geometry/IGeometryHealingService.h"
 #include "geometry/IGeometrySnapshotService.h"
 #include "persistence/ProjectPackage.h"
 #include "visualization/IViewportController.h"
@@ -26,6 +28,7 @@ class QTreeView;
 
 namespace cceda::geometry
 {
+class IGeometryQueryService;
 class IGeometryService;
 class IGeometryValidationService;
 }
@@ -39,15 +42,19 @@ class QualityInspectionPanel;
 
 class MainWindow final : public QMainWindow
 {
+  Q_OBJECT
+
 public:
   MainWindow(std::shared_ptr<geometry::IGeometryService> geometryService,
              std::shared_ptr<geometry::IProjectGeometryStorage> geometryStorage,
              std::shared_ptr<geometry::IGeometrySnapshotService> snapshotService,
              std::shared_ptr<const geometry::IGeometryValidationService> validationService,
+             std::shared_ptr<const geometry::IGeometryQueryService> queryService,
              std::shared_ptr<visualization::IViewportController> viewportController,
              application::MeshingRuntimeConfiguration meshingConfiguration,
              std::shared_ptr<application::IMeshExporter> meshExporter,
              std::shared_ptr<application::IStagedFilePublisher> filePublisher,
+             std::shared_ptr<geometry::IGeometryHealingService> healingService = {},
              QWidget* parent = nullptr);
   ~MainWindow() override;
 
@@ -81,9 +88,11 @@ private:
   void importFinished();
   void populateModel(const domain::GeometryDocument& document);
   void startMeshing();
+  void startMeshOptimization();
   void snapshotFinished();
   void cancelMeshing();
   void meshingSucceeded(const application::ExperimentalMeshingJobResult& result);
+  void optimizationCompleted(const application::MeshOptimizationJobResult& result);
   void prepareCurrentMeshPresentation();
   void meshPresentationFinished();
   void locateMeshElement(
@@ -93,15 +102,39 @@ private:
     domain::MeshRevision meshRevision, bool enabled);
   void meshingFailed(const application::MeshingJobFailure& failure);
   void meshingCancelled(const application::MeshingJobCancellation& cancellation);
+  void recordMeshTaskSummary(domain::MeshJobSummary summary);
+  void updateSettingsMismatchMarkers();
+  [[nodiscard]] persistence::StoredMeshSettings currentPanelMeshSettings() const;
   void finishMeshingTask();
   [[nodiscard]] bool hasMeshableGeometry() const;
   void showEntity(int entityIndex);
   void locateSolid(domain::GeometryRevision revision, const std::string& targetId);
+  void selectTreeGeometryId(const QString& geometryId);
+  void autoHealSafeIssues(
+    domain::GeometryRevision revision,
+    const domain::GeometryValidationReport& report);
+  void repairSelectedIssue(
+    domain::GeometryRevision revision,
+    const domain::GeometryIssue& issue);
+  void runHealingPlan(const domain::HealingPlan& plan, bool confirmed);
+  void undoGeometryRepair();
+  void redoGeometryRepair();
+  void healingCommitFinished();
+  void healingUndoRedoFinished();
+  void applyGeometryHealingOutcome(
+    domain::HealingOperationStatus status,
+    const std::optional<domain::HealingOperation>& operation,
+    std::optional<domain::GeometryDocument> newDocument,
+    const std::string& detail,
+    const QString& actionLabel);
+  void updateHealingActions();
   void appendLog(const QString& message);
 
   std::shared_ptr<geometry::IGeometryService> geometryService_;
   std::shared_ptr<geometry::IProjectGeometryStorage> geometryStorage_;
   std::shared_ptr<geometry::IGeometrySnapshotService> snapshotService_;
+  std::shared_ptr<geometry::IGeometryHealingService> healingService_;
+  std::shared_ptr<const geometry::IGeometryQueryService> queryService_;
   std::shared_ptr<visualization::IViewportController> viewportController_;
   application::MeshingRuntimeConfiguration meshingConfiguration_;
   domain::ProjectState projectState_;
@@ -121,18 +154,26 @@ private:
   QPlainTextEdit* log_ = nullptr;
   QProgressDialog* importProgress_ = nullptr;
   QAction* generateMeshAction_ = nullptr;
+  QAction* optimizeMeshAction_ = nullptr;
   QAction* cancelMeshAction_ = nullptr;
   QAction* meshSurfaceAction_ = nullptr;
+  QAction* geometryShadedAction_ = nullptr;
+  QAction* geometryWireframeAction_ = nullptr;
+  QAction* geometryTransparentAction_ = nullptr;
   QAction* exportMeshAction_ = nullptr;
   QAction* importStepAction_ = nullptr;
   QAction* openProjectAction_ = nullptr;
   QAction* saveProjectAction_ = nullptr;
   QAction* saveProjectAsAction_ = nullptr;
+  QAction* undoRepairAction_ = nullptr;
+  QAction* redoRepairAction_ = nullptr;
   QFutureWatcher<persistence::ProjectImportResult> importWatcher_;
   QFutureWatcher<persistence::ProjectOpenResult> projectOpenWatcher_;
   QFutureWatcher<QString> projectSaveWatcher_;
   QFutureWatcher<geometry::GeometrySnapshotResult> snapshotWatcher_;
   QFutureWatcher<visualization::PreparedMeshPresentationPtr> meshPresentationWatcher_;
+  QFutureWatcher<geometry::HealingCommitResult> healingCommitWatcher_;
+  QFutureWatcher<geometry::HealingUndoRedoResult> healingUndoRedoWatcher_;
   QProgressDialog* meshExportProgress_ = nullptr;
   QProgressDialog* projectProgress_ = nullptr;
   persistence::ProjectIdentity projectIdentity_;
@@ -142,10 +183,17 @@ private:
   std::function<void()> afterProjectSave_;
   QString pendingMeshExportPath_;
   QString pendingMeshJobId_;
+  QString pendingMeshStartedAtUtc_;
+  std::string pendingMeshSettingsDigest_;
+  domain::MeshJobKind pendingMeshJobKind_ = domain::MeshJobKind::Generate;
+  std::optional<persistence::StoredMeshSettings> pendingMeshSettings_;
+  std::optional<persistence::StoredMeshSettings> committedMeshSettings_;
+  domain::MeshTaskHistory meshTaskHistory_;
   QString lastMeshingStage_;
   std::vector<domain::MeshElementId> meshIssueElementIds_;
   bool meshingActive_ = false;
   bool meshPresentationPending_ = false;
+  bool healingActive_ = false;
   bool projectDirty_ = false;
   bool closeConfirmed_ = false;
   bool snapshotCancellationRequested_ = false;

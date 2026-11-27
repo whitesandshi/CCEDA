@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "geometry/OccGeometryHealingService.h"
+#include "geometry/OccGeometryQueryService.h"
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryService.h"
 #include "geometry/OccGeometrySnapshotService.h"
@@ -12,8 +14,12 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QLibraryInfo>
+#include <QLocale>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QTimer>
+#include <QTranslator>
 
 #include <memory>
 #include <string>
@@ -50,6 +56,38 @@ void configureOcctResources()
   setPath(L"CSF_MDTVTexturesDirectory", L"Textures");
 #endif
 }
+
+void installTranslations(QApplication& application,
+                         QTranslator& qtTranslator,
+                         QTranslator& appTranslator)
+{
+  const QLocale locale = QLocale::system();
+  const QString appDir = QCoreApplication::applicationDirPath();
+  const QString translationsSubdir = QDir(appDir).filePath(QStringLiteral("translations"));
+  const QStringList appSearchDirs{appDir, translationsSubdir};
+  const QStringList qtSearchDirs{
+      appDir,
+      translationsSubdir,
+      QLibraryInfo::path(QLibraryInfo::TranslationsPath),
+  };
+
+  for (const QString& dir : qtSearchDirs)
+  {
+    if (qtTranslator.load(locale, QStringLiteral("qtbase"), QStringLiteral("_"), dir))
+    {
+      application.installTranslator(&qtTranslator);
+      break;
+    }
+  }
+  for (const QString& dir : appSearchDirs)
+  {
+    if (appTranslator.load(locale, QStringLiteral("cceda"), QStringLiteral("_"), dir))
+    {
+      application.installTranslator(&appTranslator);
+      break;
+    }
+  }
+}
 }
 
 int main(int argc, char* argv[])
@@ -61,12 +99,20 @@ int main(int argc, char* argv[])
   application.setOrganizationName("CCEDA");
   application.setStyle("Fusion");
 
+  QTranslator qtTranslator;
+  QTranslator appTranslator;
+  installTranslations(application, qtTranslator, appTranslator);
+
   const auto repository = std::make_shared<cceda::geometry::OccGeometryRepository>();
   const auto geometryService = std::make_shared<cceda::geometry::OccGeometryService>(repository);
   const auto snapshotService =
       std::make_shared<cceda::geometry::OccGeometrySnapshotService>(repository);
   const auto validationService =
       std::make_shared<cceda::geometry::OccGeometryValidationService>(repository);
+  const auto queryService =
+      std::make_shared<cceda::geometry::OccGeometryQueryService>(repository);
+  const auto healingService =
+      std::make_shared<cceda::geometry::OccGeometryHealingService>(repository);
   const auto viewportController =
       std::make_shared<cceda::visualization::OccViewportController>(repository);
   const auto meshExporter =
@@ -75,9 +121,10 @@ int main(int argc, char* argv[])
       std::make_shared<cceda::platform::WindowsStagedFilePublisher>();
 
   cceda::ui::MainWindow window(geometryService, geometryService, snapshotService, validationService,
+                               queryService,
                                viewportController,
                                meshingRuntimeConfiguration(), meshExporter,
-                               filePublisher);
+                               filePublisher, healingService);
   window.show();
 
   if (argc > 1)

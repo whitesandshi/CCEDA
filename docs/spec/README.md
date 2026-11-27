@@ -2,19 +2,26 @@
 
 Status: Draft  
 Version: 0.1  
-Updated: 2026-11-23
+Updated: 2026-11-27
 
-This directory specifies the CCEDA geometry and mesh preprocessing product. The current implementation covers STEP/XCAF inspection, OCCT display, an experimental neutral Gmsh Worker path, bounded Worker quality artifacts with main-process recomputation, quality-gated current-mesh commit, typed common/advanced meshing controls, validated resource telemetry and explicit limits, an opt-in two-attempt Delaunay/HXT fallback profile with fresh Worker workspaces and a shared time budget, bounded independent-Solid and conformal multi-region reconciliation, task-only OCCT Fragment/Imprint on snapshot copies, asynchronous committed-mesh surface display, accepted-quality inspection, revision-checked issue-element location, issue-bounded element properties and metric values, revision-checked issue-only mesh display, two-phase revision-bound current-mesh export snapshots, explicit default-free export settings validation, a staged neutral-mesh exporter port, an exclusively created ASCII MSH 4.1 writer with region Physical Groups, move-only same-directory final export publication after exact revision recheck, and a workbench command that stages current-mesh export off the UI thread before owner-thread publication. The Quality panel supports Triangle3 surface coloring with explicit user thresholds, approved `surface-balanced/1` and `surface-strict/1` presets, and an applied legend. Volume quality coloring remains a future slice.
+This directory specifies the CCEDA geometry and mesh preprocessing product. The current implementation covers STEP/XCAF inspection with Shell/Wire topology indexing and canonical millimeter bounds, synchronized 3D viewport picking and Shaded/Wireframe/Transparent geometry display modes, an isolated Gmsh Worker path for meshing and standalone tetrahedral mesh optimization (with quality recomputation and automatic rollback on degradation), bounded Worker quality artifacts with main-process recomputation, quality-gated current-mesh commit, typed common/advanced meshing controls, validated resource telemetry and explicit limits, an opt-in two-attempt Delaunay/HXT fallback profile with fresh Worker workspaces and a shared time budget, bounded independent-Solid and conformal multi-region reconciliation, task-only OCCT Fragment/Imprint on snapshot copies, asynchronous committed-mesh surface display, accepted-quality inspection, settings-mismatch indicators when meshing settings change after a committed mesh, revision-checked issue-element location and Previous/Next navigation, issue-bounded element properties and metric values, revision-checked issue-only mesh display, two-phase revision-bound current-mesh export snapshots, explicit default-free export settings validation, a staged neutral-mesh exporter port, an exclusively created ASCII MSH 4.1 writer with region Physical Groups, move-only same-directory final export publication after exact revision recheck, a workbench command that stages current-mesh export off the UI thread before owner-thread publication, and Qt internationalization with Simplified Chinese (`zh_CN`) translations. The Quality panel supports Triangle3 surface coloring (with explicit user thresholds, approved `surface-balanced/1` and `surface-strict/1` presets, normal consistency, and an applied legend) as well as Tetrahedron4 volume quality coloring across `tetrahedron.signed-volume.mm3` (positive-required), `tetrahedron.aspect-ratio`, `tetrahedron.minimum-dihedral-angle.deg`, and `tetrahedron.scaled-jacobian` (with explicit thresholds and approved `volume-balanced/1` and `volume-strict/1` presets, rendering exterior boundary faces for `Good` elements with translucency when defects exist, and all four faces for `Warning`/`Critical`/`Unavailable` elements). Extended read-only geometry validation covers 11 check codes across validity, topology, tolerance, small features, self-intersection, solid overlap, interface gap, and abnormal scale, paired with isolated XCAF geometry healing (`SafeAutomatic` vs `NeedsConfirmation` gating, validity-regression rollback, monotonic-revision `undo()`/`redo()`, and stale-mesh invalidation).
 
-Persistence foundations include validated settings and committed-quality codecs,
+Persistence foundations include validated settings, task-history, and committed-quality codecs,
 deterministic manifest JSON, bounded streaming resource integrity verification,
 and a verified ZIP32/ZIP64 container adapter with exclusive staging writes.
 The workbench now saves and opens self-contained project snapshots with the
-original STEP, canonical XCAF, mesh settings, and revision-bound mesh and quality.
+original STEP, canonical XCAF, mesh settings, revision-bound mesh and quality,
+lightweight meshing task history (`mesh/task-history.json`),
+geometry healing history (`geometry/healing-history.json`), paired undo snapshots
+(`geometry/snapshots/<operationId>.xbf` and `-after.xbf`), and the geometry
+validation report (`geometry/report.json`), restoring undo and task history without the
+external STEP file.
 
-The workbench Issues tab shows the revision-bound results of read-only Solid
-B-Rep checks after STEP import and project reopen. Activating a row locates its
-Solid in the model tree and geometry view.
+The workbench Issues tab shows the revision-bound results of extended read-only
+geometry validation (11 check codes) after STEP import, project reopen, and
+geometry healing. Activating a result locates its target(s) in the model tree and
+3D geometry view, and the panel provides `Auto-Heal Safe`, `Repair Issue...`,
+`Undo Repair`, and `Redo Repair` actions.
 
 The sealed `cceda.geometry-map/0.2` input records finite canonical-millimeter bounds for every located snapshot Solid or conformal fragment. The executable Worker reconciles multi-region independent or conformal regions against MSH 4.1 volume bounds without relying on import or tag order.
 

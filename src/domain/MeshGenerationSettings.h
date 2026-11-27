@@ -38,6 +38,25 @@ struct MeshGenerationSettings
   MeshGenerationAlgorithm algorithm = MeshGenerationAlgorithm::Delaunay;
 };
 
+[[nodiscard]] inline bool operator==(
+  const MeshGenerationSettings& lhs,
+  const MeshGenerationSettings& rhs) noexcept
+{
+  return lhs.minimumSizeMm == rhs.minimumSizeMm
+    && lhs.maximumSizeMm == rhs.maximumSizeMm
+    && lhs.curvatureElementsPerCircle == rhs.curvatureElementsPerCircle
+    && lhs.optimizeTetrahedra == rhs.optimizeTetrahedra
+    && lhs.maximumThreads == rhs.maximumThreads
+    && lhs.algorithm == rhs.algorithm;
+}
+
+[[nodiscard]] inline bool operator!=(
+  const MeshGenerationSettings& lhs,
+  const MeshGenerationSettings& rhs) noexcept
+{
+  return !(lhs == rhs);
+}
+
 [[nodiscard]] inline bool isValidMeshGenerationSettings(
   const MeshGenerationSettings& settings) noexcept
 {

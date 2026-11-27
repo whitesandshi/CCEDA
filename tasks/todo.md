@@ -214,3 +214,63 @@ desktop save-failure reporting, are tracked in [manual acceptance](../docs/spec/
 - [x] Verify Release x64 (33/33) and exercise the controls on a restored warning mesh.
 
 Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual-acceptance.md#2026-11-21-desktop-smoke-results).
+
+## Geometry Query Service, Rich Topology & Unit/Scale Bounds
+
+- [x] Add dependency-free `GeometryProperties` DTOs, `GeometryBounds`, and scale warnings to `domain`.
+- [x] Index `Shell` and `Wire` entities in `OccGeometryService` while keeping `Face`/`Edge`/`Vertex` parent contracts intact.
+- [x] Add `IGeometryQueryService` and `OccGeometryQueryService` with revision-checked, field-level property queries.
+- [x] Add `geometry.query_properties` tests and update `MainWindow` to display full topology properties and unit/scale metadata.
+
+## Viewport Picking Synchronization & Display Modes
+
+- [x] Extend `OccViewportController::highlight` to all topology kinds (`Solid`, `Shell`, `Face`, `Wire`, `Edge`, `Vertex`).
+- [x] Add `Shaded`, `Wireframe`, and `Transparent` geometry view modes in `IViewportController` and `MainWindow`.
+- [x] Add 3D view left-click picking in `OccViewportWidget` / `OccViewportController` synchronized with the model tree.
+- [x] Update viewport tests and verify UI synchronization.
+
+## Volume Quality Coloring
+
+- [x] Add `buildOccQualityVolumeTriangulations` in `OccMeshTriangulation` and integrate into `OccViewportController`.
+- [x] Expose Tetrahedron4 metrics and `PositiveRequired` handling in `QualityInspectionPanel`.
+- [x] Add triangulation and panel tests for volume quality coloring.
+
+## Extended Geometry Validation
+
+- [x] Extend `GeometryValidation` domain types with `GeometryIssueCategory` values, target IDs, and numeric evidence.
+- [x] Implement `GEO_OPEN_SHELL`, `GEO_NON_MANIFOLD`, `GEO_DEGENERATED_EDGE`, `GEO_SMALL_EDGE`, `GEO_SMALL_FACE`, `GEO_EXCESSIVE_TOLERANCE`, and `GEO_ABNORMAL_SCALE` checks in `OccGeometryValidationService`.
+- [x] Update `GeometryValidationPanel` and `MainWindow` to display and locate all geometry issues.
+- [x] Add validation and panel tests and run full Release verification (`cmake --build --preset release` and `ctest --preset release`).
+
+## Geometry Intersection, Overlap & Gap Validation
+
+- [x] Add `targetIds` to `GeometryIssue` and multi-target display in `GeometryValidationPanel`.
+- [x] Implement `GEO_SELF_INTERSECTION`, `GEO_SOLID_OVERLAP`, and `GEO_INTERFACE_GAP` in `OccGeometryValidationService`.
+- [x] Verify with `geometry.solid_validation` and `ui.geometry_validation_panel`.
+
+## Geometry Healing, Confirmation & Undo/Redo
+
+- [x] Add dependency-free `GeometryHealing.h`, `IGeometryHealingService.h`, and shared `OccXcafHelpers`.
+- [x] Implement `OccGeometryHealingService` with isolated XCAF cloning, `SafeAutomatic` vs `NeedsConfirmation` enforcement, validity rollback, `IdMappingSummary`, and `undo()`/`redo()`.
+- [x] Wire healing, confirmation dialog, and undo/redo into `GeometryValidationPanel` and `MainWindowHealing.cpp` with `ProjectState::commitGeometryChange()`.
+- [x] Verify with `geometry.healing`, `ui.geometry_validation_panel`, and full Release build.
+
+## Healing History & Validation Report Persistence
+
+- [x] Persist `geometry/healing-history.json`, reachable `geometry/snapshots/<operationId>.xbf` pairs, and `geometry/report.json` in `ProjectPackage`.
+- [x] Restore healing history and undo snapshots in `MainWindowProject.cpp` on `.cceda` open.
+- [x] Verify `.cceda` roundtrip with healing undo after reopen in `persistence.project_package`.
+- [x] Verify Release x64 build and full Release test suite (35/35 tests passing).
+
+## Standalone Mesh Optimization & i18n
+
+- [x] Add dependency-free `MeshOptimizationSettings.h`, `GmshMsh41Writer`, Worker optimization path, rollback policy, and `Optimize Mesh` workbench workflow (`domain.mesh_optimization_settings`, `application.meshing_job_controller`, `ui.meshing_task_panel`).
+- [x] Add Qt Linguist `translations/cceda_zh_CN.ts`, runtime `.qm` loading, and `ui.i18n` verification.
+
+## Lightweight Meshing Task History, Settings Mismatch & Volume Presets
+
+- [x] Add `src/domain/MeshTaskHistory.h` and strict bounded `MeshTaskHistoryJson` codec (`persistence.mesh_task_history_json`).
+- [x] Persist and restore `mesh/task-history.json` in `ProjectPackage` and display recent job summaries in `MeshingTaskPanel`.
+- [x] Add settings-mismatch markers to `MeshingTaskPanel` and `QualityInspectionPanel` when settings diverge from the current committed mesh.
+- [x] Add approved volume threshold presets (`volume-balanced/1`, `volume-strict/1`) in `MeshQualityColoring` and `QualityInspectionPanelColoring`.
+- [x] Add `THIRD_PARTY_NOTICES.md` deployment (`LIC-005`), update `translations/cceda_zh_CN.ts` and docs, and run full Release x64 build and test suite.

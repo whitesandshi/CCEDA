@@ -7,12 +7,19 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace cceda::visualization
 {
 using NativeWindowHandle = std::uintptr_t;
+
+enum class GeometryDisplayMode
+{
+  Shaded,
+  Wireframe,
+};
 
 class PreparedMeshPresentation
 {
@@ -58,6 +65,9 @@ public:
     domain::MeshElementId elementId) = 0;
   virtual void fitAll() = 0;
   virtual void setIsometric() = 0;
+  virtual void setGeometryDisplayMode(GeometryDisplayMode mode) = 0;
+  virtual void setGeometryTransparent(bool transparent) = 0;
+  [[nodiscard]] virtual std::optional<std::string> pickGeometryAt(int x, int y) = 0;
   virtual void highlight(domain::GeometryRevision revision, std::string_view geometryId) = 0;
 
   virtual void startRotation(int x, int y) = 0;

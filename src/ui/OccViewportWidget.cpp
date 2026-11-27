@@ -23,7 +23,7 @@ OccViewportWidget::OccViewportWidget(
   setAttribute(Qt::WA_NoSystemBackground);
   setAutoFillBackground(false);
   setFocusPolicy(Qt::StrongFocus);
-  setAccessibleName("3D model view");
+  setAccessibleName(tr("3D model view"));
   setMouseTracking(true);
 }
 
@@ -47,11 +47,11 @@ void OccViewportWidget::showEvent(QShowEvent* event)
     }
     catch (const std::exception&)
     {
-      setToolTip("The Open CASCADE view could not be initialized.");
+      setToolTip(tr("The Open CASCADE view could not be initialized."));
     }
     catch (...)
     {
-      setToolTip("The Open CASCADE view could not be initialized.");
+      setToolTip(tr("The Open CASCADE view could not be initialized."));
     }
   }
 }
@@ -71,7 +71,12 @@ void OccViewportWidget::mousePressEvent(QMouseEvent* event)
 {
   setFocus();
   lastMousePosition_ = pixelPosition(event->position());
-  if (event->button() == Qt::MiddleButton)
+  if (event->button() == Qt::LeftButton)
+  {
+    leftPressPosition_ = lastMousePosition_;
+    leftButtonDown_ = true;
+  }
+  else if (event->button() == Qt::MiddleButton)
   {
     mouseMode_ = MouseMode::Pan;
     grabMouse();
@@ -103,6 +108,18 @@ void OccViewportWidget::mouseMoveEvent(QMouseEvent* event)
 
 void OccViewportWidget::mouseReleaseEvent(QMouseEvent* event)
 {
+  if (event->button() == Qt::LeftButton && leftButtonDown_)
+  {
+    leftButtonDown_ = false;
+    const QPoint position = pixelPosition(event->position());
+    if ((position - leftPressPosition_).manhattanLength() <= 6)
+    {
+      if (const auto picked = controller_->pickGeometryAt(position.x(), position.y()))
+      {
+        emit geometryPicked(QString::fromStdString(*picked));
+      }
+    }
+  }
   if ((event->button() == Qt::MiddleButton || event->button() == Qt::RightButton)
       && mouseMode_ != MouseMode::None)
   {

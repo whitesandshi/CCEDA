@@ -12,10 +12,15 @@ namespace cceda::ui
 {
 class OccViewportWidget final : public QWidget
 {
+  Q_OBJECT
+
 public:
   explicit OccViewportWidget(
     std::shared_ptr<visualization::IViewportController> controller,
     QWidget* parent = nullptr);
+
+signals:
+  void geometryPicked(const QString& geometryId);
 
 protected:
   QPaintEngine* paintEngine() const override;
@@ -39,5 +44,7 @@ private:
     Rotate,
   } mouseMode_ = MouseMode::None;
   QPoint lastMousePosition_;
+  QPoint leftPressPosition_;
+  bool leftButtonDown_ = false;
 };
 }

@@ -18,6 +18,23 @@ struct StoredMeshSettings
   domain::MeshingRetryPolicy retry;
 };
 
+[[nodiscard]] inline bool operator==(
+  const StoredMeshSettings& lhs,
+  const StoredMeshSettings& rhs) noexcept
+{
+  return lhs.mode == rhs.mode
+    && lhs.generation == rhs.generation
+    && lhs.resourceLimits == rhs.resourceLimits
+    && lhs.retry == rhs.retry;
+}
+
+[[nodiscard]] inline bool operator!=(
+  const StoredMeshSettings& lhs,
+  const StoredMeshSettings& rhs) noexcept
+{
+  return !(lhs == rhs);
+}
+
 inline constexpr qsizetype MaximumMeshSettingsJsonBytes = 16 * 1024;
 
 enum class MeshSettingsJsonError
@@ -52,4 +69,5 @@ struct MeshSettingsWriteResult
 
 [[nodiscard]] MeshSettingsWriteResult writeMeshSettingsJson(const StoredMeshSettings& settings);
 [[nodiscard]] MeshSettingsReadResult readMeshSettingsJson(const QByteArray& bytes);
+[[nodiscard]] std::string computeMeshSettingsDigest(const StoredMeshSettings& settings);
 }

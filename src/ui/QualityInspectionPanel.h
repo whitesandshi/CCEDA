@@ -31,6 +31,7 @@ public:
   void clearQuality();
   void setIssueOnlyDisplayAvailable(bool available);
   void setColoringAvailable(bool available);
+  void setSettingsMismatch(bool mismatched);
   void showAppliedColoring(bool succeeded);
   [[nodiscard]] std::optional<visualization::MeshQualityColoringRequest> coloringRequest() const;
 
@@ -54,6 +55,7 @@ private:
     const mesh_quality::MeshQualityElementDetail* detail);
 
   QLabel* status_ = nullptr;
+  QLabel* settingsMismatch_ = nullptr;
   QCheckBox* issueOnlyDisplay_ = nullptr;
   QTableView* summaries_ = nullptr;
   QTableView* issues_ = nullptr;

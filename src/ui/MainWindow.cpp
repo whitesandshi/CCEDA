@@ -4,12 +4,14 @@
 #include "MeshingTaskPanel.h"
 #include "QualityInspectionPanel.h"
 #include "OccViewportWidget.h"
+#include "geometry/IGeometryQueryService.h"
 #include "geometry/IGeometryService.h"
 #include "visualization/IViewportController.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -37,32 +39,105 @@ namespace
 QString kindName(cceda::domain::GeometryKind kind)
 {
   using cceda::domain::GeometryKind;
+  using cceda::ui::MainWindow;
   switch (kind)
   {
   case GeometryKind::Assembly:
-    return "Assembly";
+    return MainWindow::tr("Assembly");
   case GeometryKind::Part:
-    return "Part";
+    return MainWindow::tr("Part");
   case GeometryKind::Solid:
-    return "Solid";
+    return MainWindow::tr("Solid");
   case GeometryKind::Shell:
-    return "Shell";
+    return MainWindow::tr("Shell");
   case GeometryKind::Face:
-    return "Face";
+    return MainWindow::tr("Face");
   case GeometryKind::Wire:
-    return "Wire";
+    return MainWindow::tr("Wire");
   case GeometryKind::Edge:
-    return "Edge";
+    return MainWindow::tr("Edge");
   case GeometryKind::Vertex:
-    return "Vertex";
+    return MainWindow::tr("Vertex");
   default:
-    return "Geometry";
+    return MainWindow::tr("Geometry");
   }
 }
 
 QString yesNo(bool value)
 {
-  return value ? "Yes" : "No";
+  return value ? cceda::ui::MainWindow::tr("Yes") : cceda::ui::MainWindow::tr("No");
+}
+
+QString surfaceTypeName(cceda::domain::GeometrySurfaceType type)
+{
+  using cceda::domain::GeometrySurfaceType;
+  using cceda::ui::MainWindow;
+  switch (type)
+  {
+  case GeometrySurfaceType::Plane: return MainWindow::tr("Plane");
+  case GeometrySurfaceType::Cylinder: return MainWindow::tr("Cylinder");
+  case GeometrySurfaceType::Cone: return MainWindow::tr("Cone");
+  case GeometrySurfaceType::Sphere: return MainWindow::tr("Sphere");
+  case GeometrySurfaceType::Torus: return MainWindow::tr("Torus");
+  case GeometrySurfaceType::BezierSurface: return MainWindow::tr("BezierSurface");
+  case GeometrySurfaceType::BSplineSurface: return MainWindow::tr("BSplineSurface");
+  case GeometrySurfaceType::SurfaceOfRevolution: return MainWindow::tr("SurfaceOfRevolution");
+  case GeometrySurfaceType::SurfaceOfExtrusion: return MainWindow::tr("SurfaceOfExtrusion");
+  case GeometrySurfaceType::OffsetSurface: return MainWindow::tr("OffsetSurface");
+  default: return MainWindow::tr("OtherSurface");
+  }
+}
+
+QString curveTypeName(cceda::domain::GeometryCurveType type)
+{
+  using cceda::domain::GeometryCurveType;
+  using cceda::ui::MainWindow;
+  switch (type)
+  {
+  case GeometryCurveType::Line: return MainWindow::tr("Line");
+  case GeometryCurveType::Circle: return MainWindow::tr("Circle");
+  case GeometryCurveType::Ellipse: return MainWindow::tr("Ellipse");
+  case GeometryCurveType::Hyperbola: return MainWindow::tr("Hyperbola");
+  case GeometryCurveType::Parabola: return MainWindow::tr("Parabola");
+  case GeometryCurveType::BezierCurve: return MainWindow::tr("BezierCurve");
+  case GeometryCurveType::BSplineCurve: return MainWindow::tr("BSplineCurve");
+  case GeometryCurveType::OffsetCurve: return MainWindow::tr("OffsetCurve");
+  default: return MainWindow::tr("OtherCurve");
+  }
+}
+
+QString orientationName(cceda::domain::GeometryOrientation orientation)
+{
+  using cceda::domain::GeometryOrientation;
+  using cceda::ui::MainWindow;
+  switch (orientation)
+  {
+  case GeometryOrientation::Reversed: return MainWindow::tr("Reversed");
+  case GeometryOrientation::Internal: return MainWindow::tr("Internal");
+  case GeometryOrientation::External: return MainWindow::tr("External");
+  case GeometryOrientation::Forward:
+  default: return MainWindow::tr("Forward");
+  }
+}
+
+QString formatBounds(const cceda::domain::GeometryBounds& bounds)
+{
+  return QString("[%1, %2, %3] .. [%4, %5, %6]")
+    .arg(QString::number(bounds.minX, 'g', 7), QString::number(bounds.minY, 'g', 7),
+         QString::number(bounds.minZ, 'g', 7), QString::number(bounds.maxX, 'g', 7),
+         QString::number(bounds.maxY, 'g', 7), QString::number(bounds.maxZ, 'g', 7));
+}
+
+template <typename T, typename Formatter>
+QString formatField(const cceda::domain::PropertyField<T>& field, Formatter formatter)
+{
+  if (field.available)
+  {
+    return formatter(field.value);
+  }
+  return field.errorCode.empty()
+    ? cceda::ui::MainWindow::tr("Unavailable")
+    : cceda::ui::MainWindow::tr("Unavailable (%1)").arg(QString::fromStdString(field.errorCode));
 }
 }
 
@@ -72,14 +147,18 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
                        std::shared_ptr<geometry::IProjectGeometryStorage> geometryStorage,
                        std::shared_ptr<geometry::IGeometrySnapshotService> snapshotService,
                        std::shared_ptr<const geometry::IGeometryValidationService> validationService,
+                       std::shared_ptr<const geometry::IGeometryQueryService> queryService,
                        std::shared_ptr<visualization::IViewportController> viewportController,
                        application::MeshingRuntimeConfiguration meshingConfiguration,
                        std::shared_ptr<application::IMeshExporter> meshExporter,
                        std::shared_ptr<application::IStagedFilePublisher> filePublisher,
+                       std::shared_ptr<geometry::IGeometryHealingService> healingService,
                        QWidget* parent)
     : QMainWindow(parent), geometryService_(std::move(geometryService)),
       geometryStorage_(std::move(geometryStorage)),
       snapshotService_(std::move(snapshotService)),
+      healingService_(std::move(healingService)),
+      queryService_(std::move(queryService)),
       viewportController_(std::move(viewportController)),
       meshingConfiguration_(std::move(meshingConfiguration)),
       projectIdentity_(persistence::newProjectIdentity())
@@ -90,11 +169,13 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
 
   viewport_ = new OccViewportWidget(viewportController_, this);
   setCentralWidget(viewport_);
+  connect(viewport_, &OccViewportWidget::geometryPicked, this,
+          &MainWindow::selectTreeGeometryId);
   meshExportController_ = std::make_unique<application::MeshExportJobController>(
       projectState_, std::move(meshExporter), std::move(filePublisher), this);
   createDocks(std::move(validationService));
   createActions();
-  statusBar()->showMessage("Ready");
+  statusBar()->showMessage(tr("Ready"));
 
   meshingController_ = std::make_unique<application::MeshingJobController>(
       projectState_, meshingConfiguration_, this);
@@ -105,12 +186,21 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
   connect(&projectSaveWatcher_, &QFutureWatcher<QString>::finished,
           this, [this] { projectSaved(); });
   connect(meshingPanel_, &MeshingTaskPanel::settingsChanged,
-          this, [this] { setProjectDirty(true); });
+          this, [this] {
+            setProjectDirty(true);
+            updateSettingsMismatchMarkers();
+          });
   connect(&snapshotWatcher_, &QFutureWatcher<geometry::GeometrySnapshotResult>::finished, this,
           [this] { snapshotFinished(); });
   connect(&meshPresentationWatcher_,
           &QFutureWatcher<visualization::PreparedMeshPresentationPtr>::finished, this,
           [this] { meshPresentationFinished(); });
+  connect(&healingCommitWatcher_,
+          &QFutureWatcher<geometry::HealingCommitResult>::finished, this,
+          [this] { healingCommitFinished(); });
+  connect(&healingUndoRedoWatcher_,
+          &QFutureWatcher<geometry::HealingUndoRedoResult>::finished, this,
+          [this] { healingUndoRedoFinished(); });
   connect(meshExportController_.get(),
           &application::MeshExportJobController::runningChanged, this,
           [this](bool) { updateMeshExportAction(); });
@@ -141,6 +231,10 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
   connect(meshingController_.get(), &application::MeshingJobController::experimentalSucceeded, this,
           [this](const application::ExperimentalMeshingJobResult& result) {
             meshingSucceeded(result);
+          });
+  connect(meshingController_.get(), &application::MeshingJobController::optimizationCompleted, this,
+          [this](const application::MeshOptimizationJobResult& result) {
+            optimizationCompleted(result);
           });
   connect(meshingController_.get(), &application::MeshingJobController::failed, this,
           [this](const application::MeshingJobFailure& failure) { meshingFailed(failure); });
@@ -184,6 +278,8 @@ MainWindow::~MainWindow()
   {
     importWatcher_.waitForFinished();
   }
+  healingCommitWatcher_.waitForFinished();
+  healingUndoRedoWatcher_.waitForFinished();
 }
 
 void MainWindow::createActions()
@@ -206,19 +302,19 @@ void MainWindow::createActions()
   saveProjectAsAction_->setShortcut(QKeySequence::SaveAs);
   connect(saveProjectAsAction_, &QAction::triggered, this, [this] { startProjectSave(true); });
 
-  QAction* fitAction = new QAction(style()->standardIcon(QStyle::SP_BrowserReload), "Fit", this);
+  QAction* fitAction = new QAction(style()->standardIcon(QStyle::SP_BrowserReload), tr("Fit"), this);
   fitAction->setShortcut(Qt::Key_F);
-  fitAction->setToolTip("Fit all geometry");
+  fitAction->setToolTip(tr("Fit all geometry"));
   connect(fitAction, &QAction::triggered, this, [this] { viewportController_->fitAll(); });
 
   QAction* isometricAction =
-      new QAction(style()->standardIcon(QStyle::SP_ComputerIcon), "Isometric", this);
+      new QAction(style()->standardIcon(QStyle::SP_ComputerIcon), tr("Isometric"), this);
   isometricAction->setShortcut(Qt::Key_0);
-  isometricAction->setToolTip("Restore isometric view");
+  isometricAction->setToolTip(tr("Restore isometric view"));
   connect(isometricAction, &QAction::triggered, this,
           [this] { viewportController_->setIsometric(); });
 
-  QAction* exitAction = new QAction("Exit", this);
+  QAction* exitAction = new QAction(tr("Exit"), this);
   exportMeshAction_ = new QAction(
       style()->standardIcon(QStyle::SP_DialogSaveButton), tr("Export Mesh..."), this);
   exportMeshAction_->setObjectName("exportMeshAction");
@@ -233,6 +329,13 @@ void MainWindow::createActions()
   generateMeshAction_->setToolTip(tr("Generate a volume mesh for the current geometry"));
   generateMeshAction_->setEnabled(false);
   connect(generateMeshAction_, &QAction::triggered, this, [this] { startMeshing(); });
+
+  optimizeMeshAction_ =
+      new QAction(style()->standardIcon(QStyle::SP_DialogApplyButton), tr("Optimize Mesh"), this);
+  optimizeMeshAction_->setObjectName("optimizeMeshAction");
+  optimizeMeshAction_->setToolTip(tr("Optimize tetrahedral quality of the current mesh"));
+  optimizeMeshAction_->setEnabled(false);
+  connect(optimizeMeshAction_, &QAction::triggered, this, [this] { startMeshOptimization(); });
 
   cancelMeshAction_ =
       new QAction(style()->standardIcon(QStyle::SP_DialogCancelButton), tr("Cancel Meshing"), this);
@@ -251,7 +354,7 @@ void MainWindow::createActions()
 
   connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
-  QMenu* fileMenu = menuBar()->addMenu("File");
+  QMenu* fileMenu = menuBar()->addMenu(tr("File"));
   fileMenu->addAction(openProjectAction_);
   fileMenu->addAction(saveProjectAction_);
   fileMenu->addAction(saveProjectAsAction_);
@@ -261,9 +364,24 @@ void MainWindow::createActions()
   fileMenu->addSeparator();
   fileMenu->addAction(exitAction);
 
-  QMenu* viewMenu = menuBar()->addMenu("View");
+  QMenu* editMenu = menuBar()->addMenu(tr("Edit"));
+  undoRepairAction_ = new QAction(tr("Undo Geometry Repair"), this);
+  undoRepairAction_->setObjectName("undoRepairAction");
+  undoRepairAction_->setShortcut(QKeySequence::Undo);
+  undoRepairAction_->setEnabled(false);
+  connect(undoRepairAction_, &QAction::triggered, this, [this] { undoGeometryRepair(); });
+  redoRepairAction_ = new QAction(tr("Redo Geometry Repair"), this);
+  redoRepairAction_->setObjectName("redoRepairAction");
+  redoRepairAction_->setShortcut(QKeySequence::Redo);
+  redoRepairAction_->setEnabled(false);
+  connect(redoRepairAction_, &QAction::triggered, this, [this] { redoGeometryRepair(); });
+  editMenu->addAction(undoRepairAction_);
+  editMenu->addAction(redoRepairAction_);
+
+  QMenu* viewMenu = menuBar()->addMenu(tr("View"));
   QMenu* meshMenu = menuBar()->addMenu(tr("Mesh"));
   meshMenu->addAction(generateMeshAction_);
+  meshMenu->addAction(optimizeMeshAction_);
   meshMenu->addAction(cancelMeshAction_);
   meshMenu->addSeparator();
   meshMenu->addAction(exportMeshAction_);
@@ -271,9 +389,35 @@ void MainWindow::createActions()
   viewMenu->addAction(fitAction);
   viewMenu->addAction(isometricAction);
   viewMenu->addSeparator();
+  geometryShadedAction_ = new QAction(tr("Geometry Shaded"), this);
+  geometryShadedAction_->setObjectName("geometryShadedAction");
+  geometryShadedAction_->setCheckable(true);
+  geometryShadedAction_->setChecked(true);
+  geometryWireframeAction_ = new QAction(tr("Geometry Wireframe"), this);
+  geometryWireframeAction_->setObjectName("geometryWireframeAction");
+  geometryWireframeAction_->setCheckable(true);
+  auto* geometryModeGroup = new QActionGroup(this);
+  geometryModeGroup->addAction(geometryShadedAction_);
+  geometryModeGroup->addAction(geometryWireframeAction_);
+  connect(geometryShadedAction_, &QAction::triggered, this, [this] {
+    viewportController_->setGeometryDisplayMode(visualization::GeometryDisplayMode::Shaded);
+  });
+  connect(geometryWireframeAction_, &QAction::triggered, this, [this] {
+    viewportController_->setGeometryDisplayMode(visualization::GeometryDisplayMode::Wireframe);
+  });
+  geometryTransparentAction_ = new QAction(tr("Transparent Geometry"), this);
+  geometryTransparentAction_->setObjectName("geometryTransparentAction");
+  geometryTransparentAction_->setCheckable(true);
+  connect(geometryTransparentAction_, &QAction::toggled, this, [this](bool enabled) {
+    viewportController_->setGeometryTransparent(enabled);
+  });
+  viewMenu->addAction(geometryShadedAction_);
+  viewMenu->addAction(geometryWireframeAction_);
+  viewMenu->addAction(geometryTransparentAction_);
+  viewMenu->addSeparator();
   viewMenu->addAction(meshSurfaceAction_);
 
-  QToolBar* toolbar = addToolBar("Main");
+  QToolBar* toolbar = addToolBar(tr("Main"));
   toolbar->setObjectName("mainToolbar");
   toolbar->setMovable(false);
   toolbar->addAction(openProjectAction_);
@@ -284,27 +428,30 @@ void MainWindow::createActions()
   toolbar->addAction(isometricAction);
   toolbar->addSeparator();
   toolbar->addAction(generateMeshAction_);
+  toolbar->addAction(optimizeMeshAction_);
   toolbar->addAction(cancelMeshAction_);
   toolbar->addSeparator();
   toolbar->addAction(exportMeshAction_);
 
   connect(meshingPanel_, &MeshingTaskPanel::generateRequested, this, [this] { startMeshing(); });
+  connect(meshingPanel_, &MeshingTaskPanel::optimizeRequested, this,
+          [this] { startMeshOptimization(); });
   connect(meshingPanel_, &MeshingTaskPanel::cancelRequested, this, [this] { cancelMeshing(); });
 }
 
 void MainWindow::createDocks(
   std::shared_ptr<const geometry::IGeometryValidationService> validationService)
 {
-  QDockWidget* modelDock = new QDockWidget("Model", this);
+  QDockWidget* modelDock = new QDockWidget(tr("Model"), this);
   modelDock->setObjectName("modelDock");
   modelDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
   modelTree_ = new QTreeView(modelDock);
-  modelTree_->setAccessibleName("Assembly and geometry tree");
+  modelTree_->setAccessibleName(tr("Assembly and geometry tree"));
   modelTree_->setAlternatingRowColors(true);
   modelTree_->setUniformRowHeights(true);
   modelTree_->setSelectionBehavior(QAbstractItemView::SelectRows);
   model_ = new QStandardItemModel(modelTree_);
-  model_->setHorizontalHeaderLabels({"Name", "Type", "Topology"});
+  model_->setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Topology")});
   modelTree_->setModel(model_);
   modelTree_->header()->setStretchLastSection(false);
   modelTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -321,12 +468,12 @@ void MainWindow::createDocks(
             }
           });
 
-  QDockWidget* propertiesDock = new QDockWidget("Properties", this);
+  QDockWidget* propertiesDock = new QDockWidget(tr("Properties"), this);
   propertiesDock->setObjectName("propertiesDock");
   propertiesDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
   properties_ = new QTableWidget(0, 2, propertiesDock);
-  properties_->setAccessibleName("Selected geometry properties");
-  properties_->setHorizontalHeaderLabels({"Property", "Value"});
+  properties_->setAccessibleName(tr("Selected geometry properties"));
+  properties_->setHorizontalHeaderLabels({tr("Property"), tr("Value")});
   properties_->verticalHeader()->hide();
   properties_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   properties_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -335,22 +482,30 @@ void MainWindow::createDocks(
   propertiesDock->setWidget(properties_);
   addDockWidget(Qt::RightDockWidgetArea, propertiesDock);
 
-  QDockWidget* outputDock = new QDockWidget("Output", this);
+  QDockWidget* outputDock = new QDockWidget(tr("Output"), this);
   outputDock->setObjectName("outputDock");
   outputDock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
   outputTabs_ = new QTabWidget(outputDock);
   geometryValidationPanel_ = new GeometryValidationPanel(std::move(validationService), outputTabs_);
   connect(geometryValidationPanel_, &GeometryValidationPanel::solidActivated,
           this, &MainWindow::locateSolid);
+  connect(geometryValidationPanel_, &GeometryValidationPanel::autoHealRequested,
+          this, &MainWindow::autoHealSafeIssues);
+  connect(geometryValidationPanel_, &GeometryValidationPanel::repairIssueRequested,
+          this, &MainWindow::repairSelectedIssue);
+  connect(geometryValidationPanel_, &GeometryValidationPanel::undoRepairRequested,
+          this, &MainWindow::undoGeometryRepair);
+  connect(geometryValidationPanel_, &GeometryValidationPanel::redoRepairRequested,
+          this, &MainWindow::redoGeometryRepair);
   meshingPanel_ = new MeshingTaskPanel(outputTabs_);
   qualityPanel_ = new QualityInspectionPanel(outputTabs_);
   log_ = new QPlainTextEdit(outputTabs_);
   log_->setReadOnly(true);
   log_->setMaximumBlockCount(2000);
   outputTabs_->addTab(geometryValidationPanel_, tr("Issues"));
-  outputTabs_->addTab(meshingPanel_, "Tasks");
-  outputTabs_->addTab(qualityPanel_, "Quality");
-  outputTabs_->addTab(log_, "Log");
+  outputTabs_->addTab(meshingPanel_, tr("Tasks"));
+  outputTabs_->addTab(qualityPanel_, tr("Quality"));
+  outputTabs_->addTab(log_, tr("Log"));
   outputDock->setWidget(outputTabs_);
   addDockWidget(Qt::BottomDockWidgetArea, outputDock);
   resizeDocks({modelDock, propertiesDock}, {300, 300}, Qt::Horizontal);
@@ -359,8 +514,8 @@ void MainWindow::createDocks(
 
 void MainWindow::openStepDialog()
 {
-  const QString path = QFileDialog::getOpenFileName(this, "Open STEP", QString(),
-                                                    "STEP files (*.step *.stp);;All files (*.*)");
+  const QString path = QFileDialog::getOpenFileName(this, tr("Open STEP"), QString(),
+                                                    tr("STEP files (*.step *.stp);;All files (*.*)"));
   if (!path.isEmpty())
   {
     openStepPath(path);
@@ -379,21 +534,21 @@ void MainWindow::startStepImport(const QString& path)
 {
   generateMeshAction_->setEnabled(false);
   meshingPanel_->setGeometryAvailable(false);
-  importProgress_ = new QProgressDialog("Importing STEP model...", QString(), 0, 0, this);
-  importProgress_->setWindowTitle("CCEDA");
+  importProgress_ = new QProgressDialog(tr("Importing STEP model..."), QString(), 0, 0, this);
+  importProgress_->setWindowTitle(tr("CCEDA"));
   importProgress_->setWindowModality(Qt::WindowModal);
   importProgress_->setCancelButton(nullptr);
   importProgress_->setMinimumDuration(0);
   importProgress_->show();
-  statusBar()->showMessage("Importing STEP model...");
-  appendLog("Import started: " + path);
+  statusBar()->showMessage(tr("Importing STEP model..."));
+  appendLog(tr("Import started: %1").arg(path));
 
   const auto service = geometryService_;
   importWatcher_.setFuture(QtConcurrent::run([service, path] {
     try { return persistence::importProjectStep(path, *service); }
     catch (...) {
       return persistence::ProjectImportResult{{false, {}, "GEOMETRY_IMPORT_FAILED",
-        "The STEP model could not be imported."}, {}};
+        tr("The STEP model could not be imported.").toStdString()}, {}};
     }
   }));
   updateMeshExportAction();
@@ -412,9 +567,9 @@ void MainWindow::importFinished()
   const auto& result = imported.geometry;
   if (!result.success)
   {
-    statusBar()->showMessage("STEP import failed");
+    statusBar()->showMessage(tr("STEP import failed"));
     appendLog(QString::fromStdString(result.errorCode + ": " + result.message));
-    QMessageBox::critical(this, "STEP import failed", QString::fromStdString(result.message));
+    QMessageBox::critical(this, tr("STEP import failed"), QString::fromStdString(result.message));
     const bool meshable = hasMeshableGeometry();
     meshingPanel_->setGeometryAvailable(meshable);
     generateMeshAction_->setEnabled(meshable);
@@ -424,14 +579,22 @@ void MainWindow::importFinished()
 
   document_ = std::move(imported.geometry.document);
   projectState_.commitImportedGeometry();
+  if (healingService_)
+  {
+    healingService_->clearHistory();
+  }
+  meshTaskHistory_.entries.clear();
+  committedMeshSettings_.reset();
+  meshingPanel_->setTaskHistory(meshTaskHistory_);
   projectSource_ = std::move(imported.source);
   projectIdentity_ = persistence::newProjectIdentity();
   projectPath_.clear();
   displayProjectGeometry();
+  updateHealingActions();
   setProjectDirty(true);
   statusBar()->showMessage(
-      QString("Loaded %1 solid(s), %2 face(s)").arg(document_.solidCount).arg(document_.faceCount));
-  appendLog(QString("Import completed: %1 entities, geometry revision %2")
+      tr("Loaded %1 solid(s), %2 face(s)").arg(document_.solidCount).arg(document_.faceCount));
+  appendLog(tr("Import completed: %1 entities, geometry revision %2")
                 .arg(document_.entities.size())
                 .arg(document_.revision));
   updateMeshExportAction();
@@ -440,7 +603,7 @@ void MainWindow::importFinished()
 void MainWindow::populateModel(const domain::GeometryDocument& document)
 {
   model_->clear();
-  model_->setHorizontalHeaderLabels({"Name", "Type", "Topology"});
+  model_->setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Topology")});
   std::unordered_map<std::string, QStandardItem*> itemsById;
 
   for (std::size_t index = 0; index < document.entities.size(); ++index)
@@ -449,14 +612,11 @@ void MainWindow::populateModel(const domain::GeometryDocument& document)
     auto* nameItem = new QStandardItem(QString::fromUtf8(entity.name.c_str()));
     nameItem->setEditable(false);
     nameItem->setData(static_cast<int>(index), Qt::UserRole);
-    if (entity.kind == domain::GeometryKind::Solid)
-    {
-      nameItem->setData(QString::fromStdString(entity.id), Qt::UserRole + 1);
-    }
+    nameItem->setData(QString::fromStdString(entity.id), Qt::UserRole + 1);
     auto* typeItem = new QStandardItem(kindName(entity.kind));
     typeItem->setEditable(false);
     auto* topologyItem =
-        new QStandardItem(QString("%1 F / %2 E").arg(entity.faceCount).arg(entity.edgeCount));
+        new QStandardItem(tr("%1 F / %2 E").arg(entity.faceCount).arg(entity.edgeCount));
     topologyItem->setEditable(false);
     QList<QStandardItem*> row{nameItem, typeItem, topologyItem};
 
@@ -482,18 +642,82 @@ void MainWindow::showEntity(int entityIndex)
   }
 
   const domain::GeometryEntity& entity = document_.entities[static_cast<std::size_t>(entityIndex)];
-  const QList<QPair<QString, QString>> values{
-      {"Name", QString::fromUtf8(entity.name.c_str())},
-      {"Type", kindName(entity.kind)},
-      {"Solids", QString::number(entity.solidCount)},
-      {"Faces", QString::number(entity.faceCount)},
-      {"Edges", QString::number(entity.edgeCount)},
-      {"Vertices", QString::number(entity.vertexCount)},
-      {"Volume (mm^3)", QString::number(entity.volume, 'g', 10)},
-      {"Valid", yesNo(entity.valid)},
-      {"Meshable", yesNo(entity.meshable)},
-      {"Geometry ID", QString::fromStdString(entity.id)},
+  QList<QPair<QString, QString>> values{
+      {tr("Name"), QString::fromUtf8(entity.name.c_str())},
+      {tr("Type"), kindName(entity.kind)},
+      {tr("Solids"), QString::number(entity.solidCount)},
+      {tr("Faces"), QString::number(entity.faceCount)},
+      {tr("Edges"), QString::number(entity.edgeCount)},
+      {tr("Vertices"), QString::number(entity.vertexCount)},
+      {tr("Volume (mm^3)"), QString::number(entity.volume, 'g', 10)},
+      {tr("Valid"), yesNo(entity.valid)},
+      {tr("Meshable"), yesNo(entity.meshable)},
+      {tr("Geometry ID"), QString::fromStdString(entity.id)},
   };
+
+  if (queryService_)
+  {
+    const auto queried = queryService_->queryProperties(document_.revision, entity.id);
+    if (queried.status == domain::GeometryQueryStatus::Found && queried.properties)
+    {
+      const auto& p = *queried.properties;
+      if (p.solid)
+      {
+        values.append({tr("Unique Faces"), QString::number(p.solid->uniqueFaceCount)});
+        values.append({tr("Unique Edges"), QString::number(p.solid->uniqueEdgeCount)});
+        values.append({tr("Unique Vertices"), QString::number(p.solid->uniqueVertexCount)});
+        values.append({tr("Solid Volume (mm^3)"),
+          formatField(p.solid->volumeMm3, [](double v) { return QString::number(v, 'g', 10); })});
+        values.append({tr("Closed"), formatField(p.solid->closed, yesNo)});
+        values.append({tr("Bounds (mm)"), formatField(p.solid->boundsMm, formatBounds)});
+      }
+      else if (p.shell)
+      {
+        values.append({tr("Area (mm^2)"),
+          formatField(p.shell->areaMm2, [](double v) { return QString::number(v, 'g', 10); })});
+        values.append({tr("Open Edges"),
+          formatField(p.shell->openEdgeCount, [](std::size_t v) { return QString::number(v); })});
+        values.append({tr("Closed"), formatField(p.shell->closed, yesNo)});
+        values.append({tr("Bounds (mm)"), formatField(p.shell->boundsMm, formatBounds)});
+      }
+      else if (p.face)
+      {
+        values.append({tr("Unique Edges"), QString::number(p.face->uniqueEdgeCount)});
+        values.append({tr("Usage Edges"), QString::number(p.face->usageEdgeCount)});
+        values.append({tr("Unique Vertices"), QString::number(p.face->uniqueVertexCount)});
+        values.append({tr("Usage Vertices"), QString::number(p.face->usageVertexCount)});
+        values.append({tr("Area (mm^2)"),
+          formatField(p.face->areaMm2, [](double v) { return QString::number(v, 'g', 10); })});
+        values.append({tr("Surface Type"), formatField(p.face->surfaceType, surfaceTypeName)});
+        values.append({tr("Orientation"), orientationName(p.face->orientation)});
+        values.append({tr("Bounds (mm)"), formatField(p.face->boundsMm, formatBounds)});
+      }
+      else if (p.wire)
+      {
+        values.append({tr("Total Length (mm)"),
+          formatField(p.wire->totalLengthMm, [](double v) { return QString::number(v, 'g', 10); })});
+        values.append({tr("Closed"), formatField(p.wire->closed, yesNo)});
+      }
+      else if (p.edge)
+      {
+        values.append({tr("Endpoints"), QString::number(p.edge->endpointCount)});
+        values.append({tr("Length (mm)"),
+          formatField(p.edge->lengthMm, [](double v) { return QString::number(v, 'g', 10); })});
+        values.append({tr("Curve Type"), formatField(p.edge->curveType, curveTypeName)});
+        values.append({tr("Degenerated"), yesNo(p.edge->degenerated)});
+      }
+      else if (p.vertex)
+      {
+        values.append({tr("Position (mm)"), formatField(p.vertex->positionMm, [](const std::array<double, 3>& pt) {
+          return QString("(%1, %2, %3)")
+            .arg(QString::number(pt[0], 'g', 8), QString::number(pt[1], 'g', 8),
+                 QString::number(pt[2], 'g', 8));
+        })});
+        values.append({tr("Tolerance (mm)"),
+          formatField(p.vertex->toleranceMm, [](double v) { return QString::number(v, 'g', 8); })});
+      }
+    }
+  }
 
   properties_->setRowCount(values.size());
   for (int row = 0; row < values.size(); ++row)
@@ -502,6 +726,30 @@ void MainWindow::showEntity(int entityIndex)
     properties_->setItem(row, 1, new QTableWidgetItem(values[row].second));
   }
   viewportController_->highlight(document_.revision, entity.id);
+}
+
+void MainWindow::selectTreeGeometryId(const QString& geometryId)
+{
+  if (geometryId.isEmpty() || importProgress_ || projectProgress_)
+  {
+    return;
+  }
+  const auto matches = model_->match(model_->index(0, 0), Qt::UserRole + 1,
+    geometryId, 1, Qt::MatchExactly | Qt::MatchRecursive);
+  if (matches.isEmpty())
+  {
+    return;
+  }
+  const auto index = matches.front();
+  if (modelTree_->currentIndex().siblingAtColumn(0) == index)
+  {
+    showEntity(index.data(Qt::UserRole).toInt());
+  }
+  else
+  {
+    modelTree_->setCurrentIndex(index);
+  }
+  modelTree_->scrollTo(index);
 }
 
 void MainWindow::locateSolid(domain::GeometryRevision revision, const std::string& targetId)

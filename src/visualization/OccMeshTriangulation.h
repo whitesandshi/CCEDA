@@ -18,8 +18,17 @@ namespace cceda::visualization
 using OccQualitySurfaceTriangulations = std::array<
   occ::handle<Poly_Triangulation>, 4>;
 
+[[nodiscard]] bool isVolumeQualityMetric(
+  mesh_quality::MeshQualityMetric metric) noexcept;
+
 [[nodiscard]] OccQualitySurfaceTriangulations
 buildOccQualitySurfaceTriangulations(
+  const domain::MeshModel& mesh,
+  mesh_quality::MeshQualityMetric metric,
+  const mesh_quality::MeshQualityThresholdProfile& profile);
+
+[[nodiscard]] OccQualitySurfaceTriangulations
+buildOccQualityVolumeTriangulations(
   const domain::MeshModel& mesh,
   mesh_quality::MeshQualityMetric metric,
   const mesh_quality::MeshQualityThresholdProfile& profile);

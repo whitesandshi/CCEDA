@@ -26,13 +26,17 @@ recomputes. The Controller now commits a quality-valid mesh through
 - The first concrete exporter streams deterministic ASCII MSH 4.1 with stable neutral tags and region Physical Groups to an exclusively created staging file.
 - The workbench exposes typed advanced Gmsh controls and validated live/terminal elapsed-time and combined working-set telemetry.
 - Explicit wall-clock and combined-working-set limits now round-trip through the Worker protocol, terminate the contained process tree on timeout, and preserve any existing current mesh on failure.
+- Bounded automatic Delaunay/HXT meshing retry (up to two attempts in a fresh Worker workspace under the remaining time budget) and multi-region independent-Solid / conformal Fragment/Imprint reconciliation are implemented.
+- Surface quality coloring (`Triangle3` metrics, `surface-balanced/1` and `surface-strict/1` presets, normal consistency) and volume quality coloring (`Tetrahedron4` metrics with exterior `Good` boundary faces and full `Warning`/`Critical`/`Unavailable` tetrahedron faces) are implemented with Previous/Next issue navigation.
+- `.cceda` project persistence saves and restores original STEP, canonical XCAF, mesh settings, revision-bound mesh and accepted quality, geometry healing history, paired undo/redo snapshots, and the geometry validation report.
+- Extended read-only geometry validation (11 `GEO_*` check codes), rich topology indexing/queries (`Solid`, `Shell`, `Face`, `Wire`, `Edge`, `Vertex`) with canonical millimeter bounds and scale warnings, 3D viewport picking synchronized with the model tree, `Shaded`/`Wireframe`/`Transparent` display modes, and isolated XCAF geometry healing with confirmation gating and `undo()`/`redo()` are implemented.
 
 ## Architecture Decisions
 
 - Quality evaluation consumes only `domain::MeshModel`; it does not depend on Qt, OCCT, or Gmsh.
 - Metric identifiers and formulas are versioned in the product specification before implementation.
 - Structural mesh validation remains owned by `domain`; the quality module reports geometric invalidity such as zero-area triangles and non-positive tetrahedra.
-- Worker quality JSON is a strict Qt protocol adapter over the dependency-free report; quality visualization, thresholds, persistence, and optimization remain later slices.
+- Worker quality JSON is a strict Qt protocol adapter over the dependency-free report; mesh optimization remains a later slice.
 
 ## Task List
 
@@ -247,6 +251,90 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Verify endpoints, report replacement, and exact issue identity in Release tests.
 - [x] Verify navigation with the issue-only filter off and on in the desktop workbench.
 
+### Phase 21: Geometry Query Service, Rich Topology Tree & Unit/Scale Bounds
+
+- [x] Define dependency-free `GeometryProperties` DTOs with field-level property status and model bounds/scale warnings in `domain`.
+- [x] Index `Shell` and `Wire` entities alongside `Solid`/`Face`/`Edge`/`Vertex` while preserving existing Solid/Face/Edge/Vertex parent invariants.
+- [x] Add `IGeometryQueryService` and `OccGeometryQueryService` for revision-checked Solid, Shell, Face, Wire, Edge, and Vertex properties.
+- [x] Compute canonical millimeter bounds and abnormal-scale warnings on STEP import and XCAF restore.
+- [x] Add focused query/import tests and wire rich property and unit/scale presentation into `MainWindow`.
+
+### Phase 22: Viewport Picking Synchronization, Subshape Highlight & Display Modes
+
+- [x] Support highlighting all topology kinds (`Solid`, `Shell`, `Face`, `Wire`, `Edge`, `Vertex`) in `OccViewportController`.
+- [x] Add geometry `Shaded`, `Wireframe`, and `Transparent` display modes to `IViewportController` and the `View` menu.
+- [x] Add 3D left-click picking in `OccViewportController` / `OccViewportWidget` synchronized with `MainWindow` tree selection and properties.
+- [x] Add viewport widget and controller tests covering display modes, picking callbacks, and subshape highlighting.
+
+### Phase 23: Volume Quality Coloring (Tetrahedron4 Metrics)
+
+- [x] Extend `OccMeshTriangulation` and `OccViewportController` to classify and render `Tetrahedron4` quality bands (exterior boundary for `Good` with translucency when defects exist; all 4 faces for `Warning`/`Critical`/`Unavailable`).
+- [x] Expose the four Tetrahedron4 metrics in `QualityInspectionPanel` with proper handling of `PositiveRequired` (`tetrahedron.signed-volume.mm3`) and explicit thresholds.
+- [x] Add triangulation and UI panel tests for volume quality coloring.
+
+### Phase 24: Extended Geometry Validation
+
+- [x] Extend `GeometryValidation` domain contract with topology, tolerance, small-feature, and scale categories, structured issues, and numeric evidence while preserving `solidChecks`.
+- [x] Implement read-only checks for `GEO_OPEN_SHELL`, `GEO_NON_MANIFOLD`, `GEO_DEGENERATED_EDGE`, `GEO_SMALL_EDGE`, `GEO_SMALL_FACE`, `GEO_EXCESSIVE_TOLERANCE`, and `GEO_ABNORMAL_SCALE` in `OccGeometryValidationService`.
+- [x] Present document issues in `GeometryValidationPanel` and allow activating any issue target to locate it in the tree and 3D view.
+- [x] Add focused validation and UI panel tests and run full Release build and verification.
+
+### Phase 25: Geometry Intersection, Overlap, and Interface Gap Validation
+
+- [x] Extend `GeometryIssue` with multi-target `targetIds` for multi-solid diagnostic evidence.
+- [x] Implement read-only `GEO_SELF_INTERSECTION` (`BRepAlgoAPI_Check`), `GEO_SOLID_OVERLAP` (`Bnd_Box` + `BRepAlgoAPI_Common`), and `GEO_INTERFACE_GAP` (`BRepExtrema_DistShapeShape`) checks in `OccGeometryValidationService`.
+- [x] Update `GeometryValidationPanel` to display multi-target issue IDs and verify with focused validation and panel tests.
+
+### Phase 26: Geometry Healing Contract, OCCT Adapter, and Undo/Redo
+
+- [x] Define dependency-free `GeometryHealing.h` contract (`HealingPlan`, `HealingActionKind`, `HealingClassification`, `HealingOperation`, `IdMappingSummary`, `HealingHistory`) and `IGeometryHealingService` port.
+- [x] Extract shared XCAF serialization and description helpers into `OccXcafHelpers` inside `cceda_geometry_occ`.
+- [x] Implement `OccGeometryHealingService` operating on isolated XCAF document copies with `SafeAutomatic` vs `NeedsConfirmation` gating, validity regression rollback, best-effort `IdMappingSummary`, and monotonic-revision `undo()`/`redo()`.
+- [x] Verify safe healing, confirmation gating, sewing/solidification, undo/redo, and redo-branch truncation in `geometry.healing`.
+
+### Phase 27: Workbench Geometry Healing, Confirmation, and Stale-Mesh Integration
+
+- [x] Add `Auto-Heal Safe`, `Repair Issue...`, `Undo Repair`, and `Redo Repair` controls to `GeometryValidationPanel` and `Edit` menu shortcuts (`Ctrl+Z` / `Ctrl+Y`) in `MainWindow`.
+- [x] Execute healing and undo/redo asynchronously off the UI thread (`MainWindowHealing.cpp`), require confirmation for topology-changing repairs, mark prior meshes `Stale` via `ProjectState::commitGeometryChange()`, and re-run validation.
+
+### Phase 28: Healing History, Undo Snapshot, and Validation Report Persistence
+
+- [x] Persist non-empty `geometry/healing-history.json`, paired `geometry/snapshots/<operationId>.xbf` / `-after.xbf` undo snapshots, and `geometry/report.json` in `ProjectPackage`.
+- [x] Restore healing history and reachable undo snapshots on project open in `MainWindowProject.cpp` and verify undo after `.cceda` reopen without external STEP in `persistence.project_package`.
+- [x] Verify Release x64 build and full Release test suite (35/35 tests passing).
+
+### Phase 29: Standalone Mesh Optimization With Quality Rollback
+
+- [x] Define dependency-free `MeshOptimizationSettings.h` contract (`MeshOptimizationRequest`, `MeshOptimizationQualitySummary`, `MeshOptimizationResult`, and rollback policy).
+- [x] Add `GmshMsh41Writer` and Worker optimization execution mode preserving regions and geometry associations while recomputing all metrics before and after optimization.
+- [x] Wire `MeshingJobController::optimize()`, `MainWindow::startMeshOptimization()`, and `MeshingTaskPanel` optimization controls with automatic rollback on quality degradation.
+
+### Phase 30: Qt Internationalization And Simplified Chinese Localization
+
+- [x] Wrap workbench user-facing strings in Qt `tr()` and add `qt_add_translations` (`translations/cceda_zh_CN.ts`) with deployed `.qm` artifacts.
+- [x] Verify English fallback and Simplified Chinese runtime translation loading in `ui.i18n`.
+
+### Phase 31: Lightweight Meshing Task History Persistence And Inspection
+
+- [x] Define dependency-free `MeshTaskHistory.h` contract (`MeshJobKind`, `MeshJobOutcome`, `MeshJobSummary`, `MeshTaskHistory`) bounded to 500 lightweight entries without mesh arrays.
+- [x] Implement strict bounded `MeshTaskHistoryJson` (`cceda.mesh-task-history/0.1`) codec and deterministic `computeMeshSettingsDigest` with dedicated codec tests (`persistence.mesh_task_history_json`).
+- [x] Persist and validate optional `mesh/task-history.json` in `ProjectPackage`, record job outcomes in `MainWindowMeshing.cpp`, and expose a collapsible Task History table in `MeshingTaskPanel`.
+
+### Phase 32: Settings-Mismatch Markers (Invalidation Matrix)
+
+- [x] Add equality operators on meshing settings structs and track committed mesh settings in `MainWindow`.
+- [x] Display non-blocking settings-mismatch indicators on `MeshingTaskPanel` and `QualityInspectionPanel` when meshing settings diverge from the current committed mesh, clearing them on revert or remesh.
+
+### Phase 33: Approved Volume Quality Threshold Presets
+
+- [x] Freeze `volume-balanced/1` and `volume-strict/1` presets in `docs/spec/07-mesh-quality.md` and `MeshQualityColoring.cpp` for dimensionless Tetrahedron4 metrics.
+- [x] Enable applicable surface and volume presets in `QualityInspectionPanelColoring.cpp` and verify in `mesh.quality_coloring` and `ui.quality_inspection_panel`.
+
+### Phase 34: Third-Party License Inventory And Release Verification
+
+- [x] Add `THIRD_PARTY_NOTICES.md` (`LIC-005`) and deploy it beside `CCEDA.exe` in `CMakeLists.txt`.
+- [x] Update `translations/cceda_zh_CN.ts`, specs, `README.md`, and run Release x64 build and full verification.
+
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
@@ -258,6 +346,5 @@ recomputes. The Controller now commits a quality-valid mesh through
 
 ## Open Questions Deferred By This Slice
 
-- Default warning thresholds and percentile set.
-- Project persistence encoding for accepted quality results.
+- Default warning thresholds and percentile set for volume metrics.
 - Quality evaluation time and memory budgets beyond JSON boundary limits.

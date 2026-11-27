@@ -127,6 +127,22 @@ void approvedPresetsAreStableAndValidated()
   expect(balanced && thresholdFor(
       *balanced, MeshQualityMetric::TriangleMinimumAngle)->warningBoundary == 30.0,
     "the balanced profile should freeze its minimum-angle warning boundary");
+
+  const auto volumeBalanced = findApprovedThresholdProfile("volume-balanced/1");
+  expect(volumeBalanced.has_value(), "the volume-balanced approved profile should be findable");
+  expect(volumeBalanced
+      && thresholdFor(*volumeBalanced, MeshQualityMetric::TetrahedronAspectRatio)->warningBoundary == 3.0
+      && thresholdFor(*volumeBalanced, MeshQualityMetric::TetrahedronMinimumDihedralAngle)->warningBoundary == 15.0
+      && thresholdFor(*volumeBalanced, MeshQualityMetric::TetrahedronScaledJacobian)->warningBoundary == 0.3,
+    "volume-balanced/1 freezes all dimensionless tetrahedron thresholds");
+
+  const auto volumeStrict = findApprovedThresholdProfile("volume-strict/1");
+  expect(volumeStrict.has_value(), "the volume-strict approved profile should be findable");
+  expect(volumeStrict
+      && thresholdFor(*volumeStrict, MeshQualityMetric::TetrahedronScaledJacobian)->warningBoundary == 0.5
+      && thresholdFor(*volumeStrict, MeshQualityMetric::TetrahedronScaledJacobian)->criticalBoundary == 0.25,
+    "volume-strict/1 freezes stricter tetrahedron thresholds");
+
   expect(!findApprovedThresholdProfile("unknown").has_value(),
     "unknown approved profile IDs should fail closed");
 }

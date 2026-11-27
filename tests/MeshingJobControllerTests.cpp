@@ -30,6 +30,8 @@
 namespace
 {
 using cceda::application::ExperimentalMeshingJobResult;
+using cceda::application::MeshOptimizationJobResult;
+using cceda::application::MeshOptimizationJobSubmission;
 using cceda::application::MeshingJobController;
 using cceda::application::MeshingJobCancellation;
 using cceda::application::MeshingJobFailure;
@@ -867,6 +869,236 @@ bool invalidSubmissionIsRejectedBeforeWorkStarts(
     && require(!QFileInfo(QDir(jobs.path()).filePath("../escape")).exists(),
       "rejected job should not create a workspace outside the jobs root");
 }
+
+cceda::domain::MeshModel makeOptimizableTetrahedralMesh(
+  cceda::domain::GeometryRevision sourceRevision,
+  double interiorZ)
+{
+  using namespace cceda::domain;
+
+  MeshModel mesh;
+  mesh.sourceGeometryRevision = sourceRevision;
+  mesh.creationTimeUtc = "2026-11-27T00:00:00.000Z";
+  mesh.backendId = "gmsh";
+  mesh.backendVersion = "4.15.2";
+  mesh.conformity = MeshConformity::NonConformal;
+  mesh.nodes = {
+    {1, 0.0, 0.0, 0.0, "solid-1"},
+    {2, 1.0, 0.0, 0.0, "solid-1"},
+    {3, 0.0, 1.0, 0.0, "solid-1"},
+    {4, 0.0, 0.0, 1.0, "solid-1"},
+    {5, 0.1, 0.1, interiorZ, "solid-1"},
+  };
+  mesh.elements = {
+    {1, MeshElementType::Triangle3, {1, 3, 2, 0}, 1, "solid-1"},
+    {2, MeshElementType::Triangle3, {1, 2, 4, 0}, 1, "solid-1"},
+    {3, MeshElementType::Triangle3, {2, 3, 4, 0}, 1, "solid-1"},
+    {4, MeshElementType::Triangle3, {3, 1, 4, 0}, 1, "solid-1"},
+    {5, MeshElementType::Tetrahedron4, {1, 2, 3, 5}, 1, "solid-1"},
+    {6, MeshElementType::Tetrahedron4, {1, 2, 5, 4}, 1, "solid-1"},
+    {7, MeshElementType::Tetrahedron4, {2, 3, 5, 4}, 1, "solid-1"},
+    {8, MeshElementType::Tetrahedron4, {3, 1, 5, 4}, 1, "solid-1"},
+  };
+  mesh.regions = {{1, {"solid-1"}}};
+  return mesh;
+}
+
+bool optimizationCommitsImprovedMesh(
+  const QString& worker,
+  const QString& backend)
+{
+  QTemporaryDir jobs;
+  cceda::domain::ProjectState project;
+  project.commitImportedGeometry();
+  if (!require(project.commitMesh(
+      makeOptimizableTetrahedralMesh(project.geometryRevision(), 0.01)),
+    "optimization fixture should seed a mesh with a skewed interior vertex"))
+  {
+    return false;
+  }
+  const auto initialMeshRevision = project.meshRevision();
+  MeshingJobController controller(
+    project, configuration(worker, backend, jobs.path()));
+
+  std::optional<MeshOptimizationJobResult> result;
+  std::optional<MeshingJobFailure> failure;
+  QObject::connect(&controller, &MeshingJobController::optimizationCompleted,
+    &controller, [&](const MeshOptimizationJobResult& value) { result = value; });
+  QObject::connect(&controller, &MeshingJobController::failed,
+    &controller, [&](const MeshingJobFailure& value) { failure = value; });
+
+  const MeshOptimizationJobSubmission submission{
+    "optimize-success-job",
+    {
+      initialMeshRevision,
+      project.geometryRevision(),
+      cceda::domain::MeshOptimizationMode::Standard,
+      0,
+    },
+    {},
+  };
+  const auto rejection = controller.optimize(submission);
+  if (!require(!rejection.has_value(),
+      "valid optimization request should be accepted")
+    || !require(waitUntil([&] { return result.has_value() || failure.has_value(); }),
+      "optimization job should reach a terminal state")
+    || !require(!failure.has_value(), "valid optimization job should not fail")
+    || !require(result.has_value(),
+      "valid optimization job should emit optimizationCompleted"))
+  {
+    if (failure)
+    {
+      std::cerr << failure->code.toStdString() << ": "
+                << failure->detail.toStdString() << '\n';
+    }
+    return false;
+  }
+
+  const auto* beforeJacobian = cceda::domain::findOptimizationNumericSummary(
+    result->optimization.originalQuality,
+    cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+  const auto* afterJacobian = cceda::domain::findOptimizationNumericSummary(
+    result->optimization.optimizedQuality,
+    cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+
+  return require(!result->optimization.rolledBack,
+      "improved mesh optimization should commit without rollback")
+    && require(result->optimization.resultingMeshRevision == initialMeshRevision + 1,
+      "committed optimization should advance mesh revision")
+    && require(project.meshState() == cceda::domain::MeshState::Ready,
+      "committed optimization should keep mesh state Ready")
+    && require(project.meshRevision() == initialMeshRevision + 1,
+      "ProjectState should reflect the new mesh revision")
+    && require(result->quality != nullptr
+        && result->quality->meshRevision == project.meshRevision(),
+      "committed optimization should publish accepted quality for the new revision")
+    && require(beforeJacobian && afterJacobian
+        && beforeJacobian->minimum && afterJacobian->minimum
+        && *afterJacobian->minimum > *beforeJacobian->minimum,
+      "Gmsh Relocate3D optimization should improve minimum scaled Jacobian")
+    && require(cceda::domain::isValidMeshOptimizationResult(result->optimization),
+      "published optimization result should pass domain contract validation")
+    && require(!controller.isRunning(),
+      "controller should return to idle after optimization");
+}
+
+bool optimizationRollsBackWhenInvalidOrWorse(
+  const QString& worker,
+  const char* behavior,
+  const QString& jobId)
+{
+  QTemporaryDir jobs;
+  cceda::domain::ProjectState project;
+  project.commitImportedGeometry();
+  if (!require(project.commitMesh(
+      makeOptimizableTetrahedralMesh(project.geometryRevision(), 0.2)),
+    "rollback fixture should seed a healthy mesh"))
+  {
+    return false;
+  }
+  const auto initialMeshRevision = project.meshRevision();
+  const auto initialNode5 = project.currentMesh()->nodes.at(4);
+  MeshingJobController controller(
+    project, configuration(worker, QCoreApplication::applicationFilePath(), jobs.path()));
+
+  qputenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR", behavior);
+  std::optional<MeshOptimizationJobResult> result;
+  std::optional<MeshingJobFailure> failure;
+  QObject::connect(&controller, &MeshingJobController::optimizationCompleted,
+    &controller, [&](const MeshOptimizationJobResult& value) { result = value; });
+  QObject::connect(&controller, &MeshingJobController::failed,
+    &controller, [&](const MeshingJobFailure& value) { failure = value; });
+
+  const MeshOptimizationJobSubmission submission{
+    jobId,
+    {
+      initialMeshRevision,
+      project.geometryRevision(),
+      cceda::domain::MeshOptimizationMode::Standard,
+      0,
+    },
+    {},
+  };
+  const auto rejection = controller.optimize(submission);
+  const bool finished = waitUntil(
+    [&] { return result.has_value() || failure.has_value(); });
+  qunsetenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR");
+
+  if (!require(!rejection.has_value(), "rollback test optimization should be accepted")
+    || !require(finished, "rollback test optimization should finish")
+    || !require(!failure.has_value(), "rollback should complete cleanly with rolledBack=true")
+    || !require(result.has_value(), "rollback should emit optimizationCompleted"))
+  {
+    if (failure)
+    {
+      std::cerr << failure->code.toStdString() << ": "
+                << failure->detail.toStdString() << '\n';
+    }
+    return false;
+  }
+
+  return require(result->optimization.rolledBack,
+      "invalid or materially worse optimization must roll back")
+    && require(!result->optimization.rollbackReason.empty(),
+      "rolled back optimization must supply a reason")
+    && require(result->optimization.resultingMeshRevision == initialMeshRevision,
+      "rolled back optimization must preserve original mesh revision")
+    && require(project.meshState() == cceda::domain::MeshState::Ready,
+      "rolled back optimization must keep mesh state Ready")
+    && require(project.meshRevision() == initialMeshRevision,
+      "rolled back optimization must not change ProjectState meshRevision")
+    && require(project.currentMesh() != nullptr
+        && project.currentMesh()->nodes.at(4).x == initialNode5.x
+        && project.currentMesh()->nodes.at(4).y == initialNode5.y
+        && project.currentMesh()->nodes.at(4).z == initialNode5.z,
+      "rolled back optimization must preserve the original mesh unchanged")
+    && require(cceda::domain::isValidMeshOptimizationResult(result->optimization),
+      "rolled back optimization result should satisfy domain validation")
+    && require(!controller.isRunning(),
+      "controller should be idle after rollback");
+}
+
+bool optimizationRejectsMissingOrStaleMesh(
+  const QString& worker,
+  const QString& backend)
+{
+  QTemporaryDir jobs;
+  cceda::domain::ProjectState project;
+  project.commitImportedGeometry();
+  MeshingJobController controller(
+    project, configuration(worker, backend, jobs.path()));
+
+  const auto missingRejection = controller.optimize({
+    "opt-missing",
+    {1, project.geometryRevision(), cceda::domain::MeshOptimizationMode::Standard, 0},
+    {},
+  });
+  if (!require(missingRejection.has_value()
+      && missingRejection->kind == MeshingJobFailureKind::InvalidRequest,
+    "optimization without a Ready mesh should be rejected"))
+  {
+    return false;
+  }
+
+  if (!require(project.commitMesh(
+      makeOptimizableTetrahedralMesh(project.geometryRevision(), 0.2)),
+    "stale fixture should commit a mesh"))
+  {
+    return false;
+  }
+  const auto oldMeshRevision = project.meshRevision();
+  const auto oldGeometryRevision = project.geometryRevision();
+  project.commitGeometryChange();
+  const auto staleRejection = controller.optimize({
+    "opt-stale",
+    {oldMeshRevision, oldGeometryRevision,
+      cceda::domain::MeshOptimizationMode::Standard, 0},
+    {},
+  });
+  return require(staleRejection.has_value()
+      && staleRejection->kind == MeshingJobFailureKind::InvalidRequest,
+    "optimization on a stale mesh should be rejected");
+}
 }
 
 int main(int argc, char* argv[])
@@ -907,6 +1139,54 @@ int main(int argc, char* argv[])
     }
     QThread::msleep(10'000);
     return 1;
+  }
+  if (application.arguments().contains("-optimize"))
+  {
+    const QByteArray behavior = qgetenv("CCEDA_TEST_OPTIMIZE_BEHAVIOR");
+    if (!behavior.isEmpty() && argc >= 2)
+    {
+      const QString geoPath = QString::fromLocal8Bit(argv[1]);
+      QFile geoFile(geoPath);
+      if (!geoFile.open(QIODevice::ReadOnly))
+      {
+        return 1;
+      }
+      const QString geoText = QString::fromUtf8(geoFile.readAll());
+      const qsizetype saveIdx = geoText.lastIndexOf("Save \"");
+      const qsizetype saveEnd = geoText.indexOf('"', saveIdx + 6);
+      if (saveIdx < 0 || saveEnd < 0)
+      {
+        return 1;
+      }
+      const QString outPath = geoText.mid(saveIdx + 6, saveEnd - (saveIdx + 6));
+      // Write a deterministic MSH 4.1 matching makeOptimizableTetrahedralMesh
+      // with node 5 altered to either invert (z=-0.5) or degrade dihedral angle (z=0.005).
+      const double node5z = (behavior == "invert") ? -0.5 : 0.005;
+      const QByteArray msh = QString(
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n"
+        "$Entities\n0 0 1 1\n"
+        "1 0 0 0 1 1 1 0 0\n"
+        "1 0 0 0 1 1 1 0 1 1\n"
+        "$EndEntities\n"
+        "$Nodes\n2 5 1 5\n"
+        "2 1 0 4\n1\n2\n3\n4\n"
+        "0 0 0\n1 0 0\n0 1 0\n0 0 1\n"
+        "3 1 0 1\n5\n"
+        "0.1 0.1 %1\n"
+        "$EndNodes\n"
+        "$Elements\n2 8 1 8\n"
+        "2 1 2 4\n1 1 3 2\n2 1 2 4\n3 2 3 4\n4 3 1 4\n"
+        "3 1 4 4\n5 1 2 3 5\n6 1 2 5 4\n7 2 3 5 4\n8 3 1 5 4\n"
+        "$EndElements\n").arg(node5z, 0, 'g', 17).toUtf8();
+      QFile outFile(outPath);
+      if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+      {
+        return 1;
+      }
+      outFile.write(msh);
+      outFile.close();
+      return 0;
+    }
   }
   if (argc != 4)
   {
@@ -988,6 +1268,10 @@ int main(int argc, char* argv[])
     && modifiedSealedInputMapIsRejected(worker, backend, snapshot)
     && cancelledJobDoesNotPublishOrMutateProject(worker, snapshot)
     && preparationCanBeCancelledBeforeWorkerLaunch(worker, backend, snapshot)
-    && invalidSubmissionIsRejectedBeforeWorkStarts(worker, backend, snapshot);
+    && invalidSubmissionIsRejectedBeforeWorkStarts(worker, backend, snapshot)
+    && optimizationCommitsImprovedMesh(worker, backend)
+    && optimizationRollsBackWhenInvalidOrWorse(worker, "invert", "opt-rollback-invert")
+    && optimizationRollsBackWhenInvalidOrWorse(worker, "degrade", "opt-rollback-degrade")
+    && optimizationRejectsMissingOrStaleMesh(worker, backend);
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

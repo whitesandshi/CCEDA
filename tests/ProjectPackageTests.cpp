@@ -1,11 +1,17 @@
+#include "geometry/OccGeometryHealingService.h"
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryService.h"
+#include "geometry/OccGeometryValidationService.h"
 #include "persistence/ProjectPackage.h"
 #include "persistence/ProjectZipArchive.h"
 
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRep_Builder.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <TDataStd_Name.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
@@ -155,8 +161,27 @@ int main(int argc, char** argv)
     settings.mode = domain::MeshGenerationMode::ConformalMultiRegion;
     settings.resourceLimits.maximumElapsedMilliseconds = 125432;
     settings.generation.maximumSizeMm = 0.015234567;
+    domain::MeshTaskHistory taskHistory;
+    domain::MeshJobSummary recordedJob;
+    recordedJob.jobId = "mesh-roundtrip-001";
+    recordedJob.kind = domain::MeshJobKind::Generate;
+    recordedJob.startedAtUtc = "2026-11-27T10:00:00.000Z";
+    recordedJob.finishedAtUtc = "2026-11-27T10:00:01.250Z";
+    recordedJob.sourceGeometryRevision = state.geometryRevision();
+    recordedJob.resultingMeshRevision = state.meshRevision();
+    recordedJob.outcome = domain::MeshJobOutcome::Succeeded;
+    recordedJob.settingsDigest = computeMeshSettingsDigest(settings);
+    recordedJob.attemptCount = 1;
+    recordedJob.nodeCount = 4;
+    recordedJob.triangleCount = 2;
+    recordedJob.tetrahedronCount = 1;
+    recordedJob.elapsedMilliseconds = 1250;
+    recordedJob.peakWorkingSetBytes = 16ULL * 1024ULL * 1024ULL;
+    domain::appendMeshJobSummary(taskHistory, std::move(recordedJob));
+
     const auto identity = newProjectIdentity();
-    const auto snapshot = ProjectSaveSnapshot::capture(state, identity, imported.source, settings);
+    const auto snapshot = ProjectSaveSnapshot::capture(state, identity, imported.source, settings,
+      {}, {}, std::nullopt, taskHistory);
     require(bool(snapshot), "capture on owner thread");
     const auto path = temp.filePath("Roundtrip.cceda");
     auto result = saveProjectPackage(path, *snapshot, geometry, "CCEDA/test");
@@ -178,6 +203,11 @@ int main(int argc, char** argv)
     require(project.settings.resourceLimits.maximumElapsedMilliseconds == 125432
       && project.settings.generation.maximumSizeMm == settings.generation.maximumSizeMm
       && project.settings.mode == settings.mode, "settings round-trip exactly");
+    require(project.taskHistory.entries.size() == 1
+      && project.taskHistory.entries.front().jobId == "mesh-roundtrip-001"
+      && project.taskHistory.entries.front().resultingMeshRevision == 2
+      && project.taskHistory.entries.front().settingsDigest == computeMeshSettingsDigest(settings),
+      "mesh task history round-trips in mesh/task-history.json");
 
     auto updatedSettings = settings;
     updatedSettings.resourceLimits.maximumElapsedMilliseconds = 250864;
@@ -255,6 +285,47 @@ int main(int argc, char** argv)
     const auto& restoredLabels = restoredAssembly.project->geometry->document.xcafLabels;
     require(std::any_of(restoredLabels.begin(), restoredLabels.end(), located),
       "reopened XCAF reapplies the exact instance placement and color");
+
+    // Persistence roundtrip for healing history, undo snapshots, and validation report.
+    geometry::OccGeometryValidationService validationService(repository);
+    geometry::OccGeometryHealingService healingService(repository);
+    const auto preHealRev = geometry.currentDocument().revision;
+    domain::ProjectState healedState;
+    require(healedState.restore(preHealRev, 0, nullptr), "initialize healed state");
+    const auto preHealReport = validationService.checkDocumentBrep(preHealRev);
+    require(preHealReport.status == domain::GeometryValidationReportStatus::Completed,
+      "validation report completes before healing");
+    const auto healPlan = healingService.planRepair(
+      preHealRev, domain::HealingActionKind::SewFaces, {}, 1.0e-3);
+    const auto healCommit = healingService.commitPlan(healPlan, true);
+    require(healCommit.status == domain::HealingOperationStatus::Succeeded
+      && healCommit.document, "healing commit succeeds");
+    healedState.commitGeometryChange();
+    const auto postHealReport = validationService.checkDocumentBrep(healCommit.document->revision);
+    const auto healedSnapshot = ProjectSaveSnapshot::capture(
+      healedState, newProjectIdentity(), assembly.source, {},
+      healingService.history(), healingService.reachableSnapshots(), postHealReport);
+    require(bool(healedSnapshot), "healed snapshot captures");
+    const auto healedPackagePath = temp.filePath("Healed.cceda");
+    require(saveProjectPackage(healedPackagePath, *healedSnapshot, geometry, "CCEDA/test").isEmpty(),
+      "healed project saves with undo snapshots and validation report");
+    const auto reopenedHealed = openProjectPackage(healedPackagePath, geometry);
+    if (!reopenedHealed.error.isEmpty()) { std::cerr << reopenedHealed.error.toStdString() << '\n'; }
+    require(reopenedHealed.project
+      && reopenedHealed.project->healingHistory.operations.size() == 1
+      && reopenedHealed.project->healingHistory.canUndo()
+      && reopenedHealed.project->healingSnapshots.size() == 1
+      && reopenedHealed.project->validationReport
+      && reopenedHealed.project->validationReport->revision == healCommit.document->revision,
+      "reopened package restores healing history, undo snapshots, and validation report");
+    geometry.activate(reopenedHealed.project->geometry);
+    healingService.restoreHistory(
+      reopenedHealed.project->healingHistory,
+      reopenedHealed.project->healingSnapshots);
+    const auto undoAfterReopen = healingService.undo(healCommit.document->revision);
+    require(undoAfterReopen.status == domain::HealingOperationStatus::Succeeded
+      && undoAfterReopen.document && undoAfterReopen.document->solidCount == 2,
+      "undo works after reopening saved package without external STEP");
     return 0;
   }
   catch (const std::exception& failure)

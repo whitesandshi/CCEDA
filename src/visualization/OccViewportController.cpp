@@ -4,6 +4,12 @@
 #include "geometry/OccGeometryRepository.h"
 
 #include <AIS_DisplayMode.hxx>
+#include <Aspect_TypeOfMarker.hxx>
+#include <Aspect_TypeOfTriedronPosition.hxx>
+#include <Bnd_Box.hxx>
+#include <Graphic3d_ZLayerId.hxx>
+#include <Prs3d_Drawer.hxx>
+#include <Prs3d_PointAspect.hxx>
 #include <Aspect_TypeOfTriedronPosition.hxx>
 #include <Bnd_Box.hxx>
 #include <Quantity_Color.hxx>
@@ -23,12 +29,14 @@ public:
   OccPreparedMeshPresentation(occ::handle<Poly_Triangulation> triangulation,
                               OccElementTriangulations elementTriangulations,
                               OccQualitySurfaceTriangulations qualityTriangulations,
+                              bool volumeQualityColoring,
                               domain::MeshRevision meshRevision,
                               domain::GeometryRevision sourceGeometryRevision)
       : triangulation_(std::move(triangulation)),
         elementTriangulations_(std::move(elementTriangulations)),
         qualityTriangulations_(std::move(qualityTriangulations)),
         issueTriangulation_(buildOccIssueTriangulation(elementTriangulations_)),
+        volumeQualityColoring_(volumeQualityColoring),
         meshRevision_(meshRevision),
         sourceGeometryRevision_(sourceGeometryRevision)
   {
@@ -80,11 +88,17 @@ public:
     return qualityTriangulations_;
   }
 
+  bool isVolumeQualityColoring() const noexcept
+  {
+    return volumeQualityColoring_;
+  }
+
 private:
   occ::handle<Poly_Triangulation> triangulation_;
   OccElementTriangulations elementTriangulations_;
   OccQualitySurfaceTriangulations qualityTriangulations_{};
   occ::handle<Poly_Triangulation> issueTriangulation_;
+  bool volumeQualityColoring_ = false;
   domain::MeshRevision meshRevision_ = 0;
   domain::GeometryRevision sourceGeometryRevision_ = 0;
 };
@@ -151,7 +165,7 @@ void OccViewportController::displayCurrentGeometry()
   }
 
   context_->RemoveAll(false);
-  solidHighlight_.Nullify();
+  subshapeHighlight_.Nullify();
   meshPresentation_.Nullify();
   meshIssuesPresentation_.Nullify();
   for (auto& presentation : meshQualityPresentations_)
@@ -164,6 +178,8 @@ void OccViewportController::displayCurrentGeometry()
   qualityColoring_ = false;
   issueElementsOnly_ = false;
   presentations_.clear();
+  const int displayMode = geometryDisplayMode_ == GeometryDisplayMode::Wireframe
+    ? AIS_WireFrame : AIS_Shaded;
   for (const geometry::OccShapeRecord& record : repository_->displayShapes())
   {
     if (record.shape.IsNull())
@@ -173,7 +189,11 @@ void OccViewportController::displayCurrentGeometry()
 
     occ::handle<AIS_Shape> presentation = new AIS_Shape(record.shape);
     presentation->SetColor(record.color);
-    context_->Display(presentation, AIS_Shaded, 0, false);
+    context_->Display(presentation, displayMode, 0, false);
+    if (geometryTransparent_)
+    {
+      context_->SetTransparency(presentation, 0.55, false);
+    }
     presentations_.emplace(record.id, presentation);
   }
   fitAll();
@@ -191,16 +211,22 @@ PreparedMeshPresentationPtr OccViewportController::prepareMeshPresentation(
   }
 
   OccQualitySurfaceTriangulations qualityTriangulations{};
+  bool volumeColoring = false;
   if (coloring)
   {
-    qualityTriangulations = buildOccQualitySurfaceTriangulations(
-      mesh, coloring->metric, coloring->profile);
+    volumeColoring = isVolumeQualityMetric(coloring->metric);
+    qualityTriangulations = volumeColoring
+      ? buildOccQualityVolumeTriangulations(
+          mesh, coloring->metric, coloring->profile)
+      : buildOccQualitySurfaceTriangulations(
+          mesh, coloring->metric, coloring->profile);
   }
 
   return std::make_shared<OccPreparedMeshPresentation>(
     std::move(triangulation),
     buildOccElementTriangulations(mesh, locatableElementIds),
     std::move(qualityTriangulations),
+    volumeColoring,
     mesh.meshRevision,
     mesh.sourceGeometryRevision);
 }
@@ -243,6 +269,14 @@ bool OccViewportController::displayMeshPresentation(
     meshQualityPresentations_.at(index)->Attributes()->ShadingAspect()->SetColor(
       quantityColor);
     qualityColoring_ = true;
+  }
+  if (prepared->isVolumeQualityColoring()
+    && !meshQualityPresentations_.at(0).IsNull()
+    && (!meshQualityPresentations_.at(1).IsNull()
+      || !meshQualityPresentations_.at(2).IsNull()
+      || !meshQualityPresentations_.at(3).IsNull()))
+  {
+    meshQualityPresentations_.at(0)->SetTransparency(0.78);
   }
   if (!prepared->issueTriangulation().IsNull())
   {
@@ -410,6 +444,72 @@ void OccViewportController::setIsometric()
   }
 }
 
+void OccViewportController::setGeometryDisplayMode(GeometryDisplayMode mode)
+{
+  geometryDisplayMode_ = mode;
+  if (!ready())
+  {
+    return;
+  }
+  const int displayMode = geometryDisplayMode_ == GeometryDisplayMode::Wireframe
+    ? AIS_WireFrame : AIS_Shaded;
+  for (const auto& [id, presentation] : presentations_)
+  {
+    (void)id;
+    context_->SetDisplayMode(presentation, displayMode, false);
+  }
+  if (!meshVisible_)
+  {
+    view_->Redraw();
+  }
+}
+
+void OccViewportController::setGeometryTransparent(bool transparent)
+{
+  geometryTransparent_ = transparent;
+  if (!ready())
+  {
+    return;
+  }
+  const double value = geometryTransparent_ ? 0.55 : 0.0;
+  for (const auto& [id, presentation] : presentations_)
+  {
+    (void)id;
+    context_->SetTransparency(presentation, value, false);
+  }
+  if (!meshVisible_)
+  {
+    view_->Redraw();
+  }
+}
+
+std::optional<std::string> OccViewportController::pickGeometryAt(int x, int y)
+{
+  if (!ready() || meshVisible_)
+  {
+    return std::nullopt;
+  }
+  context_->MoveTo(x, y, view_, false);
+  context_->SelectDetected();
+  context_->InitSelected();
+  if (!context_->MoreSelected())
+  {
+    view_->Redraw();
+    return std::nullopt;
+  }
+  const occ::handle<AIS_InteractiveObject> picked = context_->SelectedInteractive();
+  for (const auto& [id, presentation] : presentations_)
+  {
+    if (presentation == picked)
+    {
+      view_->Redraw();
+      return id;
+    }
+  }
+  view_->Redraw();
+  return std::nullopt;
+}
+
 void OccViewportController::highlight(
   domain::GeometryRevision revision, std::string_view geometryId)
 {
@@ -419,10 +519,10 @@ void OccViewportController::highlight(
   }
 
   context_->ClearSelected(false);
-  if (!solidHighlight_.IsNull())
+  if (!subshapeHighlight_.IsNull())
   {
-    context_->Remove(solidHighlight_, false);
-    solidHighlight_.Nullify();
+    context_->Remove(subshapeHighlight_, false);
+    subshapeHighlight_.Nullify();
   }
   if (meshVisible_)
   {
@@ -440,12 +540,30 @@ void OccViewportController::highlight(
   {
     const auto target = repository_->lookupTopologyShape(revision, id);
     if (target.status == geometry::OccShapeLookupStatus::Found && !target.shape.IsNull()
-        && target.shape.ShapeType() == TopAbs_SOLID)
+      )
     {
-      solidHighlight_ = new AIS_Shape(target.shape);
-      solidHighlight_->SetColor(Quantity_Color(Quantity_NOC_ORANGE));
-      solidHighlight_->SetWidth(3.0);
-      context_->Display(solidHighlight_, AIS_WireFrame, -1, false);
+      subshapeHighlight_ = new AIS_Shape(target.shape);
+      subshapeHighlight_->SetColor(Quantity_Color(Quantity_NOC_ORANGE));
+      subshapeHighlight_->SetWidth(3.0);
+      subshapeHighlight_->SetZLayer(Graphic3d_ZLayerId_Topmost);
+      const TopAbs_ShapeEnum shapeType = target.shape.ShapeType();
+      if (shapeType == TopAbs_VERTEX)
+      {
+        subshapeHighlight_->Attributes()->SetPointAspect(
+          new Prs3d_PointAspect(Aspect_TOM_O_STAR, Quantity_NOC_ORANGE, 4.0));
+        context_->Display(subshapeHighlight_, AIS_WireFrame, -1, false);
+      }
+      else if (shapeType == TopAbs_FACE)
+      {
+        subshapeHighlight_->SetWidth(3.0);
+        context_->Display(subshapeHighlight_, AIS_Shaded, -1, false);
+      }
+      else
+      {
+        const double width = (shapeType == TopAbs_EDGE || shapeType == TopAbs_WIRE) ? 4.0 : 3.0;
+        subshapeHighlight_->SetWidth(width);
+        context_->Display(subshapeHighlight_, AIS_WireFrame, -1, false);
+      }
     }
   }
   view_->Redraw();
@@ -550,18 +668,24 @@ void OccViewportController::setGeometryVisible(bool visible)
     return;
   }
 
-  if (!visible && !solidHighlight_.IsNull())
+  if (!visible && !subshapeHighlight_.IsNull())
   {
-    context_->Remove(solidHighlight_, false);
-    solidHighlight_.Nullify();
+    context_->Remove(subshapeHighlight_, false);
+    subshapeHighlight_.Nullify();
   }
 
+  const int displayMode = geometryDisplayMode_ == GeometryDisplayMode::Wireframe
+    ? AIS_WireFrame : AIS_Shaded;
   for (const auto& [id, presentation] : presentations_)
   {
     (void)id;
     if (visible)
     {
-      context_->Display(presentation, AIS_Shaded, 0, false);
+      context_->Display(presentation, displayMode, 0, false);
+    if (geometryTransparent_)
+    {
+      context_->SetTransparency(presentation, 0.55, false);
+    }
     }
     else
     {

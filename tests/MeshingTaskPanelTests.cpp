@@ -10,6 +10,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QToolButton>
 
 #include <cstdlib>
@@ -36,6 +37,7 @@ int main(int argc, char* argv[])
   cceda::ui::MeshingTaskPanel panel;
 
   auto* generate = panel.findChild<QPushButton*>("generateMeshButton");
+  auto* optimizeMesh = panel.findChild<QPushButton*>("optimizeMeshButton");
   auto* cancel = panel.findChild<QPushButton*>("cancelMeshButton");
   auto* minimum = panel.findChild<QDoubleSpinBox*>("minimumMeshSize");
   auto* maximum = panel.findChild<QDoubleSpinBox*>("maximumMeshSize");
@@ -54,12 +56,12 @@ int main(int argc, char* argv[])
   auto* status = panel.findChild<QLabel*>("meshingStatus");
   auto* summary = panel.findChild<QLabel*>("meshingSummary");
 
-  expect(generate && cancel && minimum && maximum && mode && progress && status && summary
+  expect(generate && optimizeMesh && cancel && minimum && maximum && mode && progress && status && summary
       && advanced && curvature && algorithm && optimize && automaticRetry
       && maximumAttempts && threads && maximumMinutes
       && maximumMemory && reset,
          "the meshing panel exposes its accessible task controls");
-  if (!generate || !cancel || !minimum || !maximum || !mode || !progress || !status || !summary
+  if (!generate || !optimizeMesh || !cancel || !minimum || !maximum || !mode || !progress || !status || !summary
       || !advanced || !curvature || !algorithm || !optimize || !automaticRetry
       || !maximumAttempts || !threads || !maximumMinutes
       || !maximumMemory || !reset)
@@ -69,12 +71,16 @@ int main(int argc, char* argv[])
 
   panel.setGeometryAvailable(false);
   expect(!generate->isEnabled(), "mesh generation is disabled without geometry");
+  expect(!optimizeMesh->isEnabled(), "mesh optimization is disabled without a ready mesh");
   expect(!cancel->isEnabled(), "cancellation is disabled while idle");
 
   int generateRequests = 0;
+  int optimizeRequests = 0;
   int cancelRequests = 0;
   QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::generateRequested, &panel,
                    [&] { ++generateRequests; });
+  QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::optimizeRequested, &panel,
+                   [&] { ++optimizeRequests; });
   QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::cancelRequested, &panel,
                    [&] { ++cancelRequests; });
 
@@ -243,6 +249,133 @@ int main(int argc, char* argv[])
   panel.resetTaskResult();
   expect(progress->value() == 0 && summary->text().isEmpty(),
     "opening a geometry-only project clears the previous task result");
+
+  // Optimize button state transitions and before/after presentation
+  panel.setGeometryAvailable(true);
+  panel.setMeshReady(false);
+  expect(!optimizeMesh->isEnabled(), "optimize button stays disabled when mesh is not ready");
+
+  panel.setMeshReady(true);
+  expect(optimizeMesh->isEnabled(), "optimize button is enabled when a ready mesh exists");
+  optimizeMesh->click();
+  expect(optimizeRequests == 1, "clicking optimize emits optimizeRequested");
+
+  panel.setExportBlocked(true);
+  expect(!optimizeMesh->isEnabled() && generate->isEnabled(),
+    "active export disables optimize without disabling generation");
+  panel.setExportBlocked(false);
+  expect(optimizeMesh->isEnabled(), "finishing export re-enables optimize");
+
+  panel.setGenerationBlocked(true);
+  expect(!optimizeMesh->isEnabled(), "presentation preparation blocks optimize");
+  panel.setGenerationBlocked(false);
+  expect(optimizeMesh->isEnabled(), "clearing presentation block restores optimize");
+
+  panel.showOptimizingPreparing();
+  expect(!optimizeMesh->isEnabled() && !generate->isEnabled() && cancel->isEnabled(),
+    "preparing optimization disables generate/optimize and enables cancel");
+
+  auto makeOptSummary = [](cceda::domain::MeshRevision rev, double minDihedral,
+      double minJacobian, double maxAspect, std::uint64_t issues) {
+    cceda::domain::MeshOptimizationQualitySummary q;
+    q.meshRevision = rev;
+    q.sourceGeometryRevision = 1;
+    q.validForCommit = true;
+    q.triangleCount = 80;
+    q.tetrahedronCount = 40;
+    q.totalIssueCount = issues;
+    q.numericSummaries = {
+      {cceda::domain::MeshOptimizationMetric::TriangleArea, 80, 0.1, 1.0, 0.5},
+      {cceda::domain::MeshOptimizationMetric::TriangleAspectRatio, 80, 1.0, 2.0, 1.4},
+      {cceda::domain::MeshOptimizationMetric::TriangleMinimumAngle, 80, 35.0, 60.0, 48.0},
+      {cceda::domain::MeshOptimizationMetric::TriangleMaximumAngle, 80, 60.0, 100.0, 80.0},
+      {cceda::domain::MeshOptimizationMetric::TetrahedronSignedVolume, 40, 0.05, 0.4, 0.2},
+      {cceda::domain::MeshOptimizationMetric::TetrahedronAspectRatio, 40, 1.1, maxAspect, 2.0},
+      {cceda::domain::MeshOptimizationMetric::TetrahedronMinimumDihedralAngle, 40, minDihedral, 70.0, 40.0},
+      {cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian, 40, minJacobian, 0.98, 0.70},
+    };
+    return q;
+  };
+
+  cceda::application::MeshOptimizationJobResult optSuccess;
+  optSuccess.jobId = "opt-1";
+  optSuccess.nodeCount = 100;
+  optSuccess.triangleCount = 80;
+  optSuccess.tetrahedronCount = 40;
+  optSuccess.elapsedMilliseconds = 450;
+  optSuccess.peakWorkingSetBytes = 48ULL * 1024ULL * 1024ULL;
+  optSuccess.optimization.request = {7, 1, cceda::domain::MeshOptimizationMode::Standard, 0};
+  optSuccess.optimization.originalQuality = makeOptSummary(7, 12.5, 0.18, 6.2, 0);
+  optSuccess.optimization.optimizedQuality = makeOptSummary(8, 22.0, 0.42, 3.1, 0);
+  optSuccess.optimization.resultingMeshRevision = 8;
+  optSuccess.optimization.rolledBack = false;
+  panel.showOptimizationResult(optSuccess);
+  expect(optimizeMesh->isEnabled() && !cancel->isEnabled(),
+    "successful optimization restores idle controls");
+  expect(status->text().contains("optimized", Qt::CaseInsensitive),
+    "successful optimization updates status text");
+  expect(summary->text().contains("7 -> 8")
+      && summary->text().contains("12.5") && summary->text().contains("22.0"),
+    "successful optimization displays revision and before/after quality comparison");
+
+  cceda::application::MeshOptimizationJobResult optRollback = optSuccess;
+  optRollback.optimization.optimizedQuality = makeOptSummary(0, 3.5, 0.05, 11.0, 1);
+  optRollback.optimization.resultingMeshRevision = 7;
+  optRollback.optimization.rolledBack = true;
+  optRollback.optimization.rollbackReason =
+    "Optimization increased mesh quality issue count and was rolled back";
+  panel.showOptimizationResult(optRollback);
+  expect(optimizeMesh->isEnabled() && !cancel->isEnabled(),
+    "rolled back optimization restores idle controls");
+  expect(status->text().contains("rolled back", Qt::CaseInsensitive),
+    "rolled back optimization reports rollback status");
+  expect(summary->text().contains("rolled back", Qt::CaseInsensitive)
+      && summary->text().contains("7"),
+    "rolled back optimization displays rollback reason and preserved revision");
+
+  auto* mismatch = panel.findChild<QLabel*>("meshingSettingsMismatch");
+  auto* historyToggle = panel.findChild<QToolButton*>("taskHistoryToggle");
+  auto* historyTable = panel.findChild<QTableWidget*>("meshingTaskHistoryTable");
+  expect(mismatch && historyToggle && historyTable,
+    "meshing panel exposes settings mismatch indicator and task history view");
+  if (mismatch && historyToggle && historyTable)
+  {
+    expect(mismatch->isHidden(), "settings mismatch starts hidden");
+    panel.setSettingsMismatch(true);
+    expect(!mismatch->isHidden(), "settings mismatch shows when mesh is ready and settings diverged");
+    panel.setSettingsMismatch(false);
+    expect(mismatch->isHidden(), "settings mismatch hides when cleared");
+
+    cceda::domain::MeshTaskHistory history;
+    cceda::domain::MeshJobSummary first;
+    first.jobId = "mesh-001";
+    first.kind = cceda::domain::MeshJobKind::Generate;
+    first.startedAtUtc = "2026-11-27T10:00:00.000Z";
+    first.finishedAtUtc = "2026-11-27T10:00:01.000Z";
+    first.sourceGeometryRevision = 1;
+    first.resultingMeshRevision = 1;
+    first.outcome = cceda::domain::MeshJobOutcome::Succeeded;
+    first.triangleCount = 80;
+    first.tetrahedronCount = 40;
+    first.elapsedMilliseconds = 1000;
+    first.peakWorkingSetBytes = 32ULL * 1024ULL * 1024ULL;
+    cceda::domain::appendMeshJobSummary(history, first);
+
+    cceda::domain::MeshJobSummary second = first;
+    second.jobId = "opt-002";
+    second.kind = cceda::domain::MeshJobKind::Optimize;
+    second.resultingMeshRevision = 1;
+    second.outcome = cceda::domain::MeshJobOutcome::RolledBack;
+    second.errorCode = "MESH_OPTIMIZATION_ROLLED_BACK";
+    cceda::domain::appendMeshJobSummary(history, second);
+
+    panel.setTaskHistory(history);
+    expect(historyToggle->text().contains("2")
+        && historyTable->rowCount() == 2
+        && historyTable->item(0, 0)->text() == "opt-002"
+        && historyTable->item(1, 0)->text() == "mesh-001",
+      "task history lists recent jobs newest-first without exposing raw mesh arrays");
+  }
 
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

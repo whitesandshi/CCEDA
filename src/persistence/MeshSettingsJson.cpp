@@ -1,5 +1,6 @@
 #include "persistence/MeshSettingsJson.h"
 
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStringDecoder>
@@ -151,5 +152,16 @@ MeshSettingsReadResult readMeshSettingsJson(const QByteArray& bytes)
     static_cast<std::uint32_t>(retry.value("maximumAttempts").toInteger())};
   if (!valid(settings)) { return fail(MeshSettingsJsonError::InvalidSettings); }
   return {settings, MeshSettingsJsonError::None};
+}
+
+std::string computeMeshSettingsDigest(const StoredMeshSettings& settings)
+{
+  const auto encoded = writeMeshSettingsJson(settings);
+  if (!encoded.succeeded())
+  {
+    return {};
+  }
+  return QCryptographicHash::hash(encoded.bytes, QCryptographicHash::Sha256)
+    .toHex().toStdString();
 }
 }

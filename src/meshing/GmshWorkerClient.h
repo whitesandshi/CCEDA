@@ -2,6 +2,7 @@
 
 #include "domain/Revisions.h"
 #include "domain/MeshGenerationSettings.h"
+#include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
 
 #include <QObject>
@@ -13,6 +14,12 @@
 
 namespace cceda::meshing
 {
+enum class GmshWorkerJobKind
+{
+  Generate,
+  Optimize,
+};
+
 struct GmshWorkerLaunchRequest
 {
   QString workerExecutable;
@@ -22,6 +29,8 @@ struct GmshWorkerLaunchRequest
   domain::GeometryRevision sourceGeometryRevision = 0;
   QString mainBuildId;
   domain::MeshingResourceLimits resourceLimits;
+  GmshWorkerJobKind jobKind = GmshWorkerJobKind::Generate;
+  domain::MeshRevision targetMeshRevision = 0;
 };
 
 struct GmshWorkerProgress
@@ -47,6 +56,7 @@ struct GmshWorkerResult
   std::uint64_t peakWorkingSetBytes = 0;
   domain::MeshGenerationSettings effectiveSettings;
   domain::MeshingResourceLimits effectiveResourceLimits;
+  std::optional<domain::MeshOptimizationRequest> effectiveOptimization;
 };
 
 struct GmshWorkerCancellation

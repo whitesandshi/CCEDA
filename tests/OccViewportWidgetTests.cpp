@@ -3,10 +3,13 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QMouseEvent>
 
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace
@@ -63,6 +66,19 @@ public:
     cceda::domain::MeshElementId) override { return false; }
   void fitAll() override {}
   void setIsometric() override {}
+  void setGeometryDisplayMode(cceda::visualization::GeometryDisplayMode mode) override
+  {
+    displayMode = mode;
+  }
+  void setGeometryTransparent(bool t) override
+  {
+    transparent = t;
+  }
+  std::optional<std::string> pickGeometryAt(int x, int y) override
+  {
+    lastPick = {x, y};
+    return pickedId;
+  }
   void highlight(cceda::domain::GeometryRevision, std::string_view) override {}
   void startRotation(int, int) override {}
   void rotate(int, int) override {}
@@ -72,6 +88,11 @@ public:
   bool attached = false;
   int attachCalls = 0;
   int resizeCallsAfterAttach = 0;
+  cceda::visualization::GeometryDisplayMode displayMode =
+    cceda::visualization::GeometryDisplayMode::Shaded;
+  bool transparent = false;
+  std::optional<std::pair<int, int>> lastPick;
+  std::optional<std::string> pickedId = std::string("part-1");
 };
 }
 
@@ -82,6 +103,10 @@ int main(int argc, char* argv[])
   cceda::ui::OccViewportWidget viewport(controller);
   viewport.resize(640, 480);
 
+  QString emittedPick;
+  QObject::connect(&viewport, &cceda::ui::OccViewportWidget::geometryPicked,
+    &viewport, [&](const QString& id) { emittedPick = id; });
+
   viewport.show();
   QCoreApplication::processEvents(QEventLoop::AllEvents);
 
@@ -89,6 +114,26 @@ int main(int argc, char* argv[])
          "the viewport attaches exactly once when first shown");
   expect(controller->resizeCallsAfterAttach >= 1,
          "the viewport resizes OCCT after the native window has been attached");
+
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(120, 80), QPointF(120, 80),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(121, 81), QPointF(121, 81),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &press);
+  QCoreApplication::sendEvent(&viewport, &release);
+  expect(controller->lastPick.has_value() && emittedPick == "part-1",
+    "a left-button click picks geometry and emits geometryPicked");
+
+  emittedPick.clear();
+  controller->lastPick.reset();
+  QMouseEvent dragPress(QEvent::MouseButtonPress, QPointF(100, 100), QPointF(100, 100),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent dragRelease(QEvent::MouseButtonRelease, QPointF(150, 150), QPointF(150, 150),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &dragPress);
+  QCoreApplication::sendEvent(&viewport, &dragRelease);
+  expect(!controller->lastPick.has_value() && emittedPick.isEmpty(),
+    "a dragged pointer release does not trigger geometry picking");
 
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

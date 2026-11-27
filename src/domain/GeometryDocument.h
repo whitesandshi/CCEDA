@@ -1,5 +1,6 @@
 #pragma once
 
+#include "domain/GeometryProperties.h"
 #include "domain/Revisions.h"
 
 #include <array>
@@ -70,9 +71,13 @@ struct GeometryDocument
   std::string sourceName;
   std::vector<GeometryEntity> entities;
   std::size_t solidCount = 0;
+  std::size_t shellCount = 0;
   std::size_t faceCount = 0;
+  std::size_t wireCount = 0;
   std::size_t edgeCount = 0;
   std::size_t vertexCount = 0;
+  GeometryBounds modelBoundsMm;
+  std::vector<std::string> scaleWarnings;
   std::vector<LabelBinding> xcafLabels;
   std::vector<SourceLengthUnit> sourceLengthUnits;
 };

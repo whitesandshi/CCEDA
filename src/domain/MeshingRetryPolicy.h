@@ -12,6 +12,21 @@ struct MeshingRetryPolicy
   std::uint32_t maximumAttempts = MaximumAutomaticMeshingAttempts;
 };
 
+[[nodiscard]] constexpr bool operator==(
+  const MeshingRetryPolicy& lhs,
+  const MeshingRetryPolicy& rhs) noexcept
+{
+  return lhs.automaticRetry == rhs.automaticRetry
+    && lhs.maximumAttempts == rhs.maximumAttempts;
+}
+
+[[nodiscard]] constexpr bool operator!=(
+  const MeshingRetryPolicy& lhs,
+  const MeshingRetryPolicy& rhs) noexcept
+{
+  return !(lhs == rhs);
+}
+
 [[nodiscard]] constexpr bool isValidMeshingRetryPolicy(
   const MeshingRetryPolicy& policy) noexcept
 {

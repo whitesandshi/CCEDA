@@ -8,6 +8,8 @@
 #include <Quantity_Color.hxx>
 #include <gp_Pnt.hxx>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
@@ -59,48 +61,22 @@ occ::handle<Poly_Triangulation> buildElementTriangulation(
   return triangulation;
 }
 
-occ::handle<Poly_Triangulation> buildOccSurfaceTriangulationImpl(
-  const domain::MeshModel& mesh,
-  const std::unordered_set<domain::MeshElementId>* selectedElements)
+occ::handle<Poly_Triangulation> buildTriangulationFromNodeTriplets(
+  const NodeLookup& nodesById,
+  const std::vector<std::array<domain::MeshNodeId, 3>>& triangles)
 {
-  const domain::MeshValidationReport report =
-    domain::validateMeshModel(mesh, domain::MeshValidationMode::CommittedMesh);
-  if (!report.valid()
-    || report.triangleCount > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
-  {
-    return {};
-  }
-
-  std::unordered_map<domain::MeshNodeId, const domain::MeshNode*> nodesById;
-  nodesById.reserve(mesh.nodes.size());
-  for (const domain::MeshNode& node : mesh.nodes)
-  {
-    nodesById.emplace(node.id, &node);
-  }
-
-  std::vector<const domain::MeshElement*> triangles;
-  triangles.reserve(static_cast<std::size_t>(report.triangleCount));
-  for (const domain::MeshElement& element : mesh.elements)
-  {
-    if (element.type == domain::MeshElementType::Triangle3
-      && (selectedElements == nullptr
-        || selectedElements->find(element.id) != selectedElements->end()))
-    {
-      triangles.push_back(&element);
-    }
-  }
-  if (triangles.empty())
+  if (triangles.empty()
+    || triangles.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
   {
     return {};
   }
 
   std::unordered_map<domain::MeshNodeId, int> surfaceNodeIndices;
   std::vector<const domain::MeshNode*> surfaceNodes;
-  for (const domain::MeshElement* element : triangles)
+  for (const auto& tri : triangles)
   {
-    for (std::size_t index = 0; index < 3; ++index)
+    for (const domain::MeshNodeId nodeId : tri)
     {
-      const domain::MeshNodeId nodeId = element->nodeIds[index];
       if (surfaceNodeIndices.find(nodeId) != surfaceNodeIndices.end())
       {
         continue;
@@ -133,18 +109,98 @@ occ::handle<Poly_Triangulation> buildOccSurfaceTriangulationImpl(
   }
 
   int triangleIndex = 1;
-  for (const domain::MeshElement* element : triangles)
+  for (const auto& tri : triangles)
   {
     triangulation->SetTriangle(
       triangleIndex++,
-      Poly_Triangle(surfaceNodeIndices.at(element->nodeIds[0]),
-                    surfaceNodeIndices.at(element->nodeIds[1]),
-                    surfaceNodeIndices.at(element->nodeIds[2])));
+      Poly_Triangle(surfaceNodeIndices.at(tri[0]),
+                    surfaceNodeIndices.at(tri[1]),
+                    surfaceNodeIndices.at(tri[2])));
   }
 
   triangulation->ComputeNormals();
   triangulation->UpdateCachedMinMax();
   return triangulation;
+}
+
+occ::handle<Poly_Triangulation> buildOccSurfaceTriangulationImpl(
+  const domain::MeshModel& mesh,
+  const std::unordered_set<domain::MeshElementId>* selectedElements)
+{
+  const domain::MeshValidationReport report =
+    domain::validateMeshModel(mesh, domain::MeshValidationMode::CommittedMesh);
+  if (!report.valid()
+    || report.triangleCount > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+  {
+    return {};
+  }
+
+  NodeLookup nodesById;
+  nodesById.reserve(mesh.nodes.size());
+  for (const domain::MeshNode& node : mesh.nodes)
+  {
+    nodesById.emplace(node.id, &node);
+  }
+
+  std::vector<std::array<domain::MeshNodeId, 3>> triangles;
+  triangles.reserve(static_cast<std::size_t>(report.triangleCount));
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.type == domain::MeshElementType::Triangle3
+      && (selectedElements == nullptr
+        || selectedElements->find(element.id) != selectedElements->end()))
+    {
+      triangles.push_back({element.nodeIds[0], element.nodeIds[1], element.nodeIds[2]});
+    }
+  }
+  return buildTriangulationFromNodeTriplets(nodesById, triangles);
+}
+
+struct SortedTriangleKey
+{
+  std::array<domain::MeshNodeId, 3> nodes{};
+  bool operator==(const SortedTriangleKey& other) const noexcept
+  {
+    return nodes == other.nodes;
+  }
+};
+
+struct SortedTriangleKeyHash
+{
+  std::size_t operator()(const SortedTriangleKey& key) const noexcept
+  {
+    const std::size_t h0 = std::hash<domain::MeshNodeId>{}(key.nodes[0]);
+    const std::size_t h1 = std::hash<domain::MeshNodeId>{}(key.nodes[1]);
+    const std::size_t h2 = std::hash<domain::MeshNodeId>{}(key.nodes[2]);
+    return h0 ^ (h1 * 0x9e3779b97f4a7c15ULL + 0x9e3779b9 + (h0 << 6) + (h0 >> 2))
+      ^ (h2 * 0xbf58476d1ce4e5b9ULL);
+  }
+};
+
+SortedTriangleKey makeSortedKey(domain::MeshNodeId a, domain::MeshNodeId b, domain::MeshNodeId c)
+{
+  std::array<domain::MeshNodeId, 3> sorted{a, b, c};
+  std::sort(sorted.begin(), sorted.end());
+  return {sorted};
+}
+
+std::optional<double> tetrahedronMetricValue(
+  const mesh_quality::TetrahedronQuality& quality,
+  mesh_quality::MeshQualityMetric metric)
+{
+  switch (metric)
+  {
+    case mesh_quality::MeshQualityMetric::TetrahedronSignedVolume:
+      return quality.signedVolumeCubicMillimeters;
+    case mesh_quality::MeshQualityMetric::TetrahedronAspectRatio:
+      return quality.aspectRatio;
+    case mesh_quality::MeshQualityMetric::TetrahedronMinimumDihedralAngle:
+      return quality.minimumDihedralAngleDegrees;
+    case mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian:
+      return quality.scaledJacobian;
+    default:
+      return std::nullopt;
+  }
 }
 
 std::optional<double> triangleMetricValue(
@@ -177,6 +233,124 @@ occ::handle<Poly_Triangulation> buildOccSurfaceTriangulation(
   const domain::MeshModel& mesh)
 {
   return buildOccSurfaceTriangulationImpl(mesh, nullptr);
+}
+
+bool isVolumeQualityMetric(mesh_quality::MeshQualityMetric metric) noexcept
+{
+  using Metric = mesh_quality::MeshQualityMetric;
+  return metric == Metric::TetrahedronSignedVolume
+    || metric == Metric::TetrahedronAspectRatio
+    || metric == Metric::TetrahedronMinimumDihedralAngle
+    || metric == Metric::TetrahedronScaledJacobian;
+}
+
+OccQualitySurfaceTriangulations buildOccQualityVolumeTriangulations(
+  const domain::MeshModel& mesh,
+  mesh_quality::MeshQualityMetric metric,
+  const mesh_quality::MeshQualityThresholdProfile& profile)
+{
+  OccQualitySurfaceTriangulations result{};
+  if (!isVolumeQualityMetric(metric)
+    || !mesh_quality::validateThresholdProfile(profile))
+  {
+    return result;
+  }
+
+  const mesh_quality::MeshQualityEvaluationResult evaluation =
+    mesh_quality::evaluateMeshQuality(
+      mesh, domain::MeshValidationMode::CommittedMesh);
+  if (!evaluation.report || evaluation.report->tetrahedra.empty())
+  {
+    return result;
+  }
+
+  std::unordered_map<domain::MeshElementId, const domain::MeshElement*> tetsById;
+  tetsById.reserve(evaluation.report->tetrahedra.size());
+  for (const domain::MeshElement& element : mesh.elements)
+  {
+    if (element.type == domain::MeshElementType::Tetrahedron4)
+    {
+      tetsById.emplace(element.id, &element);
+    }
+  }
+
+  std::array<std::vector<const domain::MeshElement*>, 4> bandTets;
+  for (const mesh_quality::TetrahedronQuality& quality : evaluation.report->tetrahedra)
+  {
+    const auto found = tetsById.find(quality.elementId);
+    if (found == tetsById.end())
+    {
+      continue;
+    }
+    const std::optional<double> numeric = tetrahedronMetricValue(quality, metric);
+    const mesh_quality::MeshQualityBand band = mesh_quality::classifyMetric(
+      metric, numeric, std::nullopt, profile);
+    bandTets.at(static_cast<std::size_t>(band)).push_back(found->second);
+  }
+
+  NodeLookup nodesById;
+  nodesById.reserve(mesh.nodes.size());
+  for (const domain::MeshNode& node : mesh.nodes)
+  {
+    nodesById.emplace(node.id, &node);
+  }
+
+  static constexpr std::array<std::array<std::size_t, 3>, 4> TetFaces{{
+    {{0, 2, 1}},
+    {{0, 1, 3}},
+    {{1, 2, 3}},
+    {{2, 0, 3}},
+  }};
+
+  for (std::size_t bandIndex = 0; bandIndex < bandTets.size(); ++bandIndex)
+  {
+    const auto& elements = bandTets.at(bandIndex);
+    if (elements.empty())
+    {
+      continue;
+    }
+    std::vector<std::array<domain::MeshNodeId, 3>> triangles;
+    if (bandIndex == static_cast<std::size_t>(mesh_quality::MeshQualityBand::Good))
+    {
+      std::unordered_map<SortedTriangleKey, std::size_t, SortedTriangleKeyHash> faceCounts;
+      faceCounts.reserve(elements.size() * 2);
+      for (const domain::MeshElement* element : elements)
+      {
+        for (const auto& f : TetFaces)
+        {
+          ++faceCounts[makeSortedKey(
+            element->nodeIds[f[0]], element->nodeIds[f[1]], element->nodeIds[f[2]])];
+        }
+      }
+      for (const domain::MeshElement* element : elements)
+      {
+        for (const auto& f : TetFaces)
+        {
+          const auto a = element->nodeIds[f[0]];
+          const auto b = element->nodeIds[f[1]];
+          const auto c = element->nodeIds[f[2]];
+          if (faceCounts[makeSortedKey(a, b, c)] == 1)
+          {
+            triangles.push_back({a, b, c});
+          }
+        }
+      }
+    }
+    else
+    {
+      triangles.reserve(elements.size() * 4);
+      for (const domain::MeshElement* element : elements)
+      {
+        for (const auto& f : TetFaces)
+        {
+          triangles.push_back({
+            element->nodeIds[f[0]], element->nodeIds[f[1]], element->nodeIds[f[2]]});
+        }
+      }
+    }
+    result.at(bandIndex) = buildTriangulationFromNodeTriplets(nodesById, triangles);
+  }
+  return result;
 }
 
 OccQualitySurfaceTriangulations buildOccQualitySurfaceTriangulations(

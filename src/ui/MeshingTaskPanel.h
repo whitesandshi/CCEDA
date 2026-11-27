@@ -2,6 +2,7 @@
 
 #include "application/MeshingJobController.h"
 #include "domain/MeshGenerationSettings.h"
+#include "domain/MeshTaskHistory.h"
 #include "domain/MeshingResourceLimits.h"
 #include "domain/MeshingRetryPolicy.h"
 
@@ -14,6 +15,7 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class QSpinBox;
+class QTableWidget;
 class QToolButton;
 class QWidget;
 
@@ -28,6 +30,10 @@ public:
 
   void setGeometryAvailable(bool available);
   void setGenerationBlocked(bool blocked);
+  void setMeshReady(bool ready);
+  void setExportBlocked(bool blocked);
+  void setSettingsMismatch(bool mismatched);
+  void setTaskHistory(const domain::MeshTaskHistory& history);
   void commitSettingsEdits();
   void applySettings(domain::MeshGenerationMode mode,
     const domain::MeshGenerationSettings& settings,
@@ -42,25 +48,31 @@ public:
   [[nodiscard]] domain::MeshingRetryPolicy retryPolicy() const noexcept;
 
   void showPreparing();
+  void showOptimizingPreparing();
   void showProgress(const application::MeshingJobProgress& progress);
   void showCancelling();
   void showCancelled(const application::MeshingJobCancellation& cancellation);
   void showSucceeded(const application::ExperimentalMeshingJobResult& result);
+  void showOptimizationResult(const application::MeshOptimizationJobResult& result);
   void showFailure(
     const QString& code, const QString& detail, std::uint32_t attemptCount = 0);
 
 signals:
   void generateRequested();
+  void optimizeRequested();
   void cancelRequested();
   void settingsChanged();
 
 private:
   void setBusy(bool busy);
+  void updateActionButtons();
   void requestGeneration();
   void resetDefaults();
 
   bool geometryAvailable_ = false;
   bool generationBlocked_ = false;
+  bool meshReady_ = false;
+  bool exportBlocked_ = false;
   bool busy_ = false;
   std::optional<double> restoredMinimum_;
   std::optional<double> restoredMaximum_;
@@ -81,9 +93,13 @@ private:
   QSpinBox* maximumMemoryMiB_ = nullptr;
   QPushButton* resetDefaultsButton_ = nullptr;
   QPushButton* generateButton_ = nullptr;
+  QPushButton* optimizeButton_ = nullptr;
   QPushButton* cancelButton_ = nullptr;
   QProgressBar* progress_ = nullptr;
   QLabel* status_ = nullptr;
+  QLabel* settingsMismatch_ = nullptr;
   QLabel* summary_ = nullptr;
+  QToolButton* taskHistoryToggle_ = nullptr;
+  QTableWidget* taskHistoryTable_ = nullptr;
 };
 }

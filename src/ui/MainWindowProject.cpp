@@ -28,7 +28,8 @@ namespace cceda::ui
 bool MainWindow::projectCommandsAvailable() const
 {
   return geometryStorage_ && !projectProgress_ && !importProgress_ && !meshingActive_
-    && !meshPresentationPending_ && (!meshExportController_ || !meshExportController_->isRunning());
+    && !meshPresentationPending_ && !healingActive_
+    && (!meshExportController_ || !meshExportController_->isRunning());
 }
 
 void MainWindow::updateProjectActions()
@@ -154,7 +155,13 @@ bool MainWindow::startProjectSave(bool saveAs)
   meshingPanel_->commitSettingsEdits();
   const auto snapshot = persistence::ProjectSaveSnapshot::capture(projectState_, projectIdentity_,
     projectSource_, {meshingPanel_->mode(), meshingPanel_->settings(),
-      meshingPanel_->resourceLimits(), meshingPanel_->retryPolicy()});
+      meshingPanel_->resourceLimits(), meshingPanel_->retryPolicy()},
+    healingService_ ? healingService_->history() : domain::HealingHistory{},
+    healingService_ ? healingService_->reachableSnapshots()
+                    : std::vector<geometry::HealingUndoSnapshot>{},
+    geometryValidationPanel_ ? geometryValidationPanel_->latestReport()
+                             : std::nullopt,
+    meshTaskHistory_);
   if (!snapshot)
   {
     QMessageBox::warning(this, tr("Project Save Failed"), tr("Could not capture the current project."));
@@ -244,14 +251,23 @@ void MainWindow::projectOpened()
     return;
   }
   geometryStorage_->activate(std::move(project.geometry));
+  if (healingService_)
+  {
+    healingService_->restoreHistory(
+      std::move(project.healingHistory),
+      std::move(project.healingSnapshots));
+  }
   document_ = std::move(document);
   projectPath_ = path;
   projectSource_ = std::move(project.source);
   projectIdentity_ = std::move(project.identity);
+  meshTaskHistory_ = std::move(project.taskHistory);
   meshingPanel_->applySettings(project.settings.mode, project.settings.generation,
     project.settings.resourceLimits, project.settings.retry);
+  meshingPanel_->setTaskHistory(meshTaskHistory_);
   endProjectOperation();
   displayProjectGeometry();
+  updateHealingActions();
   setProjectDirty(false);
   appendLog(tr("Project opened: %1").arg(path));
   for (const auto& log : project.missingOptionalLogs)
@@ -261,14 +277,18 @@ void MainWindow::projectOpened()
   statusBar()->showMessage(tr("Project opened"));
   if (project.mesh && project.quality)
   {
+    committedMeshSettings_ = project.settings;
     meshingPanel_->showRestoredMesh(*project.mesh, *project.quality);
     displayAcceptedQuality(std::move(project.quality));
+    updateSettingsMismatchMarkers();
     prepareCurrentMeshPresentation();
   }
+  updateMeshExportAction();
 }
 
 void MainWindow::displayProjectGeometry()
 {
+  committedMeshSettings_.reset();
   qualityPanel_->clearQuality();
   meshIssueElementIds_.clear();
   properties_->setRowCount(0);
@@ -285,6 +305,30 @@ void MainWindow::displayProjectGeometry()
   meshingPanel_->setGeometryAvailable(meshable);
   meshingPanel_->resetTaskResult();
   generateMeshAction_->setEnabled(meshable);
+  updateMeshExportAction();
+  if (document_.revision > 0)
+  {
+    for (const auto& unit : document_.sourceLengthUnits)
+    {
+      appendLog(tr("Source length unit: %1 (1 unit = %2 mm)")
+        .arg(QString::fromStdString(unit.name))
+        .arg(QString::number(unit.millimetersPerUnit, 'g', 10)));
+    }
+    if (document_.modelBoundsMm.valid)
+    {
+      appendLog(tr("Canonical model bounds (mm): [%1, %2, %3] .. [%4, %5, %6]")
+        .arg(QString::number(document_.modelBoundsMm.minX, 'g', 7),
+             QString::number(document_.modelBoundsMm.minY, 'g', 7),
+             QString::number(document_.modelBoundsMm.minZ, 'g', 7),
+             QString::number(document_.modelBoundsMm.maxX, 'g', 7),
+             QString::number(document_.modelBoundsMm.maxY, 'g', 7),
+             QString::number(document_.modelBoundsMm.maxZ, 'g', 7)));
+    }
+    for (const auto& warning : document_.scaleWarnings)
+    {
+      appendLog(tr("Scale warning: %1").arg(QString::fromStdString(warning)));
+    }
+  }
 }
 
 void MainWindow::displayAcceptedQuality(std::shared_ptr<const application::AcceptedMeshQuality> quality)

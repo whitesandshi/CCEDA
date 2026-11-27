@@ -411,7 +411,12 @@ changes before replacement or close.
 
 The profile bounds metadata to 8 MiB, original STEP to 2 GiB, and XCAF to 1 GiB,
 with the existing ZIP, settings, mesh binary, and quality limits in effect.
-An unreadable XCAF yields a compatibility error. Nonempty healing history,
-undo snapshots, geometry validation reports, job history, and persisted
-quality-color thresholds require later slices. Log entries are optional and
-their absence is reported during open. Workbench log text is session-local.
+An unreadable XCAF yields a compatibility error. Nonempty healing history
+(`geometry/healing-history.json` with paired `geometry/snapshots/<operationId>.xbf`
+and `-after.xbf` undo snapshots), the geometry validation report
+(`geometry/report.json`), and lightweight meshing task history
+(`mesh/task-history.json`, schema `cceda.mesh-task-history/0.1`, bounded to 512 KiB
+and 500 job summaries without raw mesh arrays) are persisted when non-empty and
+validated on open. Persisted quality-color thresholds remain a later slice.
+Log entries are optional and their absence is reported during open. Workbench log
+text is session-local.

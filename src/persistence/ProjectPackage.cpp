@@ -2,6 +2,7 @@
 
 #include "geometry/IGeometryService.h"
 #include "meshing/MeshBinaryCodec.h"
+#include "persistence/MeshTaskHistoryJson.h"
 #include "persistence/ProjectMeshQuality.h"
 #include "persistence/ProjectZipArchive.h"
 
@@ -31,11 +32,14 @@ namespace
 {
 constexpr auto ProjectPath = "project.json";
 constexpr auto HistoryPath = "geometry/healing-history.json";
+constexpr auto ReportPath = "geometry/report.json";
+constexpr auto SnapshotsPrefix = "geometry/snapshots/";
 constexpr auto SettingsPath = "mesh/settings.json";
 constexpr auto SourcePath = "source/original.step";
 constexpr auto XcafPath = "geometry/model.xbf";
 constexpr auto MeshPath = "mesh/current.meshbin";
 constexpr auto QualityPath = "mesh/quality.json";
+constexpr auto TaskHistoryPath = "mesh/task-history.json";
 constexpr auto PackageFeature = "project-snapshot-0.1";
 constexpr auto EmptyHealingHistory = R"({"operations":[],"schema":"cceda.healing-history/0.1"})";
 constexpr qint64 MaximumSourceBytes = 2LL * 1024 * 1024 * 1024;
@@ -289,6 +293,408 @@ bool loadSourceUnits(const QJsonValue& value, domain::GeometryDocument& document
   }
   return true;
 }
+
+bool validOperationId(const QString& id)
+{
+  if (id.isEmpty() || id.size() > 64) { return false; }
+  return std::all_of(id.cbegin(), id.cend(), [](QChar c) {
+    const ushort u = c.unicode();
+    return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'z')
+      || (u >= 'A' && u <= 'Z') || u == '-' || u == '_';
+  });
+}
+
+QString actionKindString(domain::HealingActionKind kind)
+{
+  using domain::HealingActionKind;
+  switch (kind)
+  {
+  case HealingActionKind::FixTolerance: return "fix-tolerance";
+  case HealingActionKind::FixDegeneratedEdges: return "fix-degenerated-edges";
+  case HealingActionKind::FixShape: return "fix-shape";
+  case HealingActionKind::SewFaces: return "sew-faces";
+  case HealingActionKind::SolidifyShells: return "solidify-shells";
+  case HealingActionKind::RemoveSmallFeatures: return "remove-small-features";
+  case HealingActionKind::FragmentSolids: return "fragment-solids";
+  }
+  return "fix-shape";
+}
+
+std::optional<domain::HealingActionKind> parseActionKind(const QString& text)
+{
+  using domain::HealingActionKind;
+  if (text == "fix-tolerance") { return HealingActionKind::FixTolerance; }
+  if (text == "fix-degenerated-edges") { return HealingActionKind::FixDegeneratedEdges; }
+  if (text == "fix-shape") { return HealingActionKind::FixShape; }
+  if (text == "sew-faces") { return HealingActionKind::SewFaces; }
+  if (text == "solidify-shells") { return HealingActionKind::SolidifyShells; }
+  if (text == "remove-small-features") { return HealingActionKind::RemoveSmallFeatures; }
+  if (text == "fragment-solids") { return HealingActionKind::FragmentSolids; }
+  return std::nullopt;
+}
+
+QString classificationString(domain::HealingClassification c)
+{
+  return c == domain::HealingClassification::SafeAutomatic
+    ? QStringLiteral("safe-automatic") : QStringLiteral("needs-confirmation");
+}
+
+std::optional<domain::HealingClassification> parseClassification(const QString& text)
+{
+  if (text == "safe-automatic") { return domain::HealingClassification::SafeAutomatic; }
+  if (text == "needs-confirmation") { return domain::HealingClassification::NeedsConfirmation; }
+  return std::nullopt;
+}
+
+QJsonArray toJsonStringArray(const std::vector<std::string>& items)
+{
+  QJsonArray array;
+  for (const auto& item : items) { array.append(QString::fromStdString(item)); }
+  return array;
+}
+
+bool parseStringArray(const QJsonValue& value, std::vector<std::string>& out, int maxItems = 10000)
+{
+  if (!value.isArray()) { return false; }
+  const auto array = value.toArray();
+  if (array.size() > maxItems) { return false; }
+  out.clear();
+  out.reserve(static_cast<std::size_t>(array.size()));
+  for (const auto& item : array)
+  {
+    if (!item.isString()) { return false; }
+    out.push_back(item.toString().toStdString());
+  }
+  return true;
+}
+
+std::optional<QByteArray> encodeHealingHistoryJson(const domain::HealingHistory& history)
+{
+  if (history.operations.empty() && history.currentIndex == 0)
+  {
+    return QByteArray(EmptyHealingHistory);
+  }
+  if (history.currentIndex > history.operations.size()) { return std::nullopt; }
+  QJsonArray ops;
+  for (const auto& op : history.operations)
+  {
+    const QString opId = QString::fromStdString(op.operationId);
+    if (!validOperationId(opId) || op.beforeRevision > MaximumRevision
+      || op.afterRevision > MaximumRevision)
+    {
+      return std::nullopt;
+    }
+    ops.append(QJsonObject{
+      {"operationId", opId},
+      {"actionKind", actionKindString(op.actionKind)},
+      {"classification", classificationString(op.classification)},
+      {"targetIds", toJsonStringArray(op.targetIds)},
+      {"beforeRevision", static_cast<qint64>(op.beforeRevision)},
+      {"afterRevision", static_cast<qint64>(op.afterRevision)},
+      {"addressedIssueIds", toJsonStringArray(op.addressedIssueIds)},
+      {"mappedCount", static_cast<qint64>(op.mappingSummary.mappedCount)},
+      {"unmappedOldIds", toJsonStringArray(op.mappingSummary.unmappedOldIds)},
+      {"confirmed", op.confirmed},
+      {"succeeded", op.succeeded},
+      {"resultSummary", QString::fromStdString(op.resultSummary)},
+    });
+  }
+  const QByteArray bytes = QJsonDocument(QJsonObject{
+    {"schema", "cceda.healing-history/0.1"},
+    {"currentIndex", static_cast<qint64>(history.currentIndex)},
+    {"operations", ops},
+  }).toJson(QJsonDocument::Compact);
+  if (bytes.size() > MaximumProjectJsonBytes) { return std::nullopt; }
+  return bytes;
+}
+
+bool decodeHealingHistoryJson(const QByteArray& bytes, domain::HealingHistory& out)
+{
+  if (bytes == EmptyHealingHistory)
+  {
+    out = {};
+    return true;
+  }
+  QJsonParseError err{};
+  const auto doc = QJsonDocument::fromJson(bytes, &err);
+  if (err.error != QJsonParseError::NoError || !doc.isObject()) { return false; }
+  const auto root = doc.object();
+  if (root.value("schema").toString() != "cceda.healing-history/0.1") { return false; }
+  const auto opsVal = root.value("operations");
+  if (!opsVal.isArray()) { return false; }
+  const auto opsArray = opsVal.toArray();
+  const qint64 index = root.value("currentIndex").toInteger(0);
+  if (index < 0 || index > opsArray.size()) { return false; }
+
+  domain::HealingHistory parsed;
+  parsed.currentIndex = static_cast<std::size_t>(index);
+  parsed.operations.reserve(static_cast<std::size_t>(opsArray.size()));
+  std::unordered_set<std::string> seenIds;
+  for (const auto& item : opsArray)
+  {
+    if (!item.isObject()) { return false; }
+    const auto obj = item.toObject();
+    const QString opId = obj.value("operationId").toString();
+    const auto kind = parseActionKind(obj.value("actionKind").toString());
+    const auto classification = parseClassification(obj.value("classification").toString());
+    const auto beforeRev = jsonRevision(obj.value("beforeRevision"));
+    const auto afterRev = jsonRevision(obj.value("afterRevision"));
+    const qint64 mappedCount = obj.value("mappedCount").toInteger(-1);
+    if (!validOperationId(opId) || !kind || !classification || !beforeRev || !afterRev
+      || mappedCount < 0 || !obj.value("confirmed").isBool() || !obj.value("succeeded").isBool())
+    {
+      return false;
+    }
+    domain::HealingOperation op;
+    op.operationId = opId.toStdString();
+    if (!seenIds.insert(op.operationId).second) { return false; }
+    op.actionKind = *kind;
+    op.classification = *classification;
+    op.beforeRevision = *beforeRev;
+    op.afterRevision = *afterRev;
+    op.mappingSummary.mappedCount = static_cast<std::size_t>(mappedCount);
+    op.confirmed = obj.value("confirmed").toBool();
+    op.succeeded = obj.value("succeeded").toBool();
+    op.resultSummary = obj.value("resultSummary").toString().toStdString();
+    if (!parseStringArray(obj.value("targetIds"), op.targetIds)
+      || !parseStringArray(obj.value("addressedIssueIds"), op.addressedIssueIds)
+      || !parseStringArray(obj.value("unmappedOldIds"), op.mappingSummary.unmappedOldIds))
+    {
+      return false;
+    }
+    parsed.operations.push_back(std::move(op));
+  }
+  out = std::move(parsed);
+  return true;
+}
+
+QString solidStatusString(domain::SolidBrepCheckStatus status)
+{
+  using S = domain::SolidBrepCheckStatus;
+  switch (status)
+  {
+  case S::Valid: return "valid";
+  case S::Invalid: return "invalid";
+  case S::TargetNotFound: return "target-not-found";
+  case S::UnsupportedTarget: return "unsupported-target";
+  case S::RevisionMismatch: return "revision-mismatch";
+  case S::InvalidRequest: return "invalid-request";
+  case S::CheckUnavailable:
+  default: return "check-unavailable";
+  }
+}
+
+std::optional<domain::SolidBrepCheckStatus> parseSolidStatus(const QString& s)
+{
+  using S = domain::SolidBrepCheckStatus;
+  if (s == "valid") { return S::Valid; }
+  if (s == "invalid") { return S::Invalid; }
+  if (s == "target-not-found") { return S::TargetNotFound; }
+  if (s == "unsupported-target") { return S::UnsupportedTarget; }
+  if (s == "revision-mismatch") { return S::RevisionMismatch; }
+  if (s == "invalid-request") { return S::InvalidRequest; }
+  if (s == "check-unavailable") { return S::CheckUnavailable; }
+  return std::nullopt;
+}
+
+QString issueCategoryString(domain::GeometryIssueCategory c)
+{
+  using C = domain::GeometryIssueCategory;
+  switch (c)
+  {
+  case C::Validity: return "validity";
+  case C::Topology: return "topology";
+  case C::Tolerance: return "tolerance";
+  case C::SmallFeature: return "small-feature";
+  case C::Intersection: return "intersection";
+  case C::Scale: return "scale";
+  }
+  return "validity";
+}
+
+std::optional<domain::GeometryIssueCategory> parseIssueCategory(const QString& s)
+{
+  using C = domain::GeometryIssueCategory;
+  if (s == "validity") { return C::Validity; }
+  if (s == "topology") { return C::Topology; }
+  if (s == "tolerance") { return C::Tolerance; }
+  if (s == "small-feature") { return C::SmallFeature; }
+  if (s == "intersection") { return C::Intersection; }
+  if (s == "scale") { return C::Scale; }
+  return std::nullopt;
+}
+
+QString issueSeverityString(domain::GeometryIssueSeverity s)
+{
+  using S = domain::GeometryIssueSeverity;
+  switch (s)
+  {
+  case S::Info: return "info";
+  case S::Warning: return "warning";
+  case S::Error: return "error";
+  case S::Fatal: return "fatal";
+  }
+  return "error";
+}
+
+std::optional<domain::GeometryIssueSeverity> parseIssueSeverity(const QString& s)
+{
+  using S = domain::GeometryIssueSeverity;
+  if (s == "info") { return S::Info; }
+  if (s == "warning") { return S::Warning; }
+  if (s == "error") { return S::Error; }
+  if (s == "fatal") { return S::Fatal; }
+  return std::nullopt;
+}
+
+QString issueRepairabilityString(domain::GeometryIssueRepairability r)
+{
+  using R = domain::GeometryIssueRepairability;
+  switch (r)
+  {
+  case R::None: return "none";
+  case R::SafeAutomatic: return "safe-automatic";
+  case R::NeedsConfirmation: return "needs-confirmation";
+  }
+  return "none";
+}
+
+std::optional<domain::GeometryIssueRepairability> parseIssueRepairability(const QString& s)
+{
+  using R = domain::GeometryIssueRepairability;
+  if (s == "none") { return R::None; }
+  if (s == "safe-automatic") { return R::SafeAutomatic; }
+  if (s == "needs-confirmation") { return R::NeedsConfirmation; }
+  return std::nullopt;
+}
+
+QJsonObject encodeIssueJson(const domain::GeometryIssue& issue)
+{
+  QJsonObject obj{
+    {"id", QString::fromStdString(issue.id)},
+    {"code", QString::fromStdString(issue.code)},
+    {"category", issueCategoryString(issue.category)},
+    {"severity", issueSeverityString(issue.severity)},
+    {"summaryKey", QString::fromStdString(issue.summaryKey)},
+    {"repairability", issueRepairabilityString(issue.repairability)},
+    {"targetId", QString::fromStdString(issue.targetId)},
+    {"targetIds", toJsonStringArray(issue.targetIds)},
+  };
+  if (issue.measuredValue && std::isfinite(*issue.measuredValue))
+  {
+    obj.insert("measuredValue", *issue.measuredValue);
+  }
+  return obj;
+}
+
+std::optional<domain::GeometryIssue> decodeIssueJson(const QJsonObject& obj)
+{
+  const auto category = parseIssueCategory(obj.value("category").toString());
+  const auto severity = parseIssueSeverity(obj.value("severity").toString());
+  const auto repairability = parseIssueRepairability(obj.value("repairability").toString());
+  if (!category || !severity || !repairability || !obj.value("code").isString())
+  {
+    return std::nullopt;
+  }
+  domain::GeometryIssue issue;
+  issue.id = obj.value("id").toString().toStdString();
+  issue.code = obj.value("code").toString().toStdString();
+  issue.category = *category;
+  issue.severity = *severity;
+  issue.summaryKey = obj.value("summaryKey").toString().toStdString();
+  issue.repairability = *repairability;
+  issue.targetId = obj.value("targetId").toString().toStdString();
+  if (obj.contains("targetIds") && !parseStringArray(obj.value("targetIds"), issue.targetIds))
+  {
+    return std::nullopt;
+  }
+  if (obj.contains("measuredValue"))
+  {
+    if (!obj.value("measuredValue").isDouble()) { return std::nullopt; }
+    const double v = obj.value("measuredValue").toDouble();
+    if (!std::isfinite(v)) { return std::nullopt; }
+    issue.measuredValue = v;
+  }
+  return issue;
+}
+
+std::optional<QByteArray> encodeValidationReportJson(const domain::GeometryValidationReport& report)
+{
+  if (report.status != domain::GeometryValidationReportStatus::Completed
+    || report.revision == 0 || report.revision > MaximumRevision)
+  {
+    return std::nullopt;
+  }
+  QJsonArray checks;
+  for (const auto& check : report.solidChecks)
+  {
+    QJsonObject entry{
+      {"targetId", QString::fromStdString(check.targetId)},
+      {"status", solidStatusString(check.status)},
+    };
+    if (check.issue)
+    {
+      entry.insert("issue", encodeIssueJson(*check.issue));
+    }
+    checks.append(entry);
+  }
+  QJsonArray issues;
+  for (const auto& issue : report.issues)
+  {
+    issues.append(encodeIssueJson(issue));
+  }
+  const QByteArray bytes = QJsonDocument(QJsonObject{
+    {"schema", "cceda.geometry-report/0.1"},
+    {"revision", static_cast<qint64>(report.revision)},
+    {"solidChecks", checks},
+    {"issues", issues},
+  }).toJson(QJsonDocument::Compact);
+  if (bytes.size() > MaximumProjectJsonBytes) { return std::nullopt; }
+  return bytes;
+}
+
+std::optional<domain::GeometryValidationReport> decodeValidationReportJson(
+  const QByteArray& bytes, domain::GeometryRevision expectedRevision)
+{
+  QJsonParseError err{};
+  const auto doc = QJsonDocument::fromJson(bytes, &err);
+  if (err.error != QJsonParseError::NoError || !doc.isObject()) { return std::nullopt; }
+  const auto root = doc.object();
+  if (root.value("schema").toString() != "cceda.geometry-report/0.1") { return std::nullopt; }
+  const auto rev = jsonRevision(root.value("revision"));
+  if (!rev || *rev != expectedRevision || !root.value("solidChecks").isArray()
+    || !root.value("issues").isArray())
+  {
+    return std::nullopt;
+  }
+  domain::GeometryValidationReport report;
+  report.revision = *rev;
+  report.status = domain::GeometryValidationReportStatus::Completed;
+  for (const auto& item : root.value("solidChecks").toArray())
+  {
+    if (!item.isObject()) { return std::nullopt; }
+    const auto obj = item.toObject();
+    const auto status = parseSolidStatus(obj.value("status").toString());
+    if (!status || !obj.value("targetId").isString()) { return std::nullopt; }
+    domain::SolidBrepCheckResult check{
+      *rev, obj.value("targetId").toString().toStdString(), *status, std::nullopt};
+    if (obj.contains("issue"))
+    {
+      if (!obj.value("issue").isObject()) { return std::nullopt; }
+      check.issue = decodeIssueJson(obj.value("issue").toObject());
+      if (!check.issue) { return std::nullopt; }
+    }
+    report.solidChecks.push_back(std::move(check));
+  }
+  for (const auto& item : root.value("issues").toArray())
+  {
+    if (!item.isObject()) { return std::nullopt; }
+    auto issue = decodeIssueJson(item.toObject());
+    if (!issue) { return std::nullopt; }
+    report.issues.push_back(std::move(*issue));
+  }
+  return report;
+}
 }
 
 ProjectIdentity newProjectIdentity()
@@ -324,7 +730,11 @@ ProjectImportResult importProjectStep(const QString& path, geometry::IGeometrySe
 
 std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   const domain::ProjectState& state, const ProjectIdentity& identity,
-  const ProjectSource& source, const StoredMeshSettings& settings)
+  const ProjectSource& source, const StoredMeshSettings& settings,
+  domain::HealingHistory healingHistory,
+  std::vector<geometry::HealingUndoSnapshot> healingSnapshots,
+  std::optional<domain::GeometryValidationReport> validationReport,
+  domain::MeshTaskHistory taskHistory)
 {
   if (!state.isOwnerThread() || ((state.geometryRevision() > 0) != bool(source.workspace)))
   { return {}; }
@@ -335,6 +745,10 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   snapshot.geometryRevision_ = state.geometryRevision();
   snapshot.lastMeshRevision_ = state.meshRevision();
   if (const auto current = state.captureCurrentMeshForExport()) { snapshot.mesh_ = current->mesh; }
+  snapshot.healingHistory_ = std::move(healingHistory);
+  snapshot.healingSnapshots_ = std::move(healingSnapshots);
+  snapshot.validationReport_ = std::move(validationReport);
+  snapshot.taskHistory_ = std::move(taskHistory);
   return snapshot;
 }
 
@@ -372,7 +786,48 @@ QString saveProjectPackage(const QString& path, const ProjectSaveSnapshot& snaps
   const auto settings = writeMeshSettingsJson(snapshot.settings_);
   if (!settings.succeeded()) { return QObject::tr("The mesh settings are invalid."); }
   addBytes(SettingsPath, "mesh-settings", settings.bytes);
-  addBytes(HistoryPath, "healing-history", EmptyHealingHistory);
+  if (!snapshot.taskHistory_.entries.empty())
+  {
+    const auto taskHistory = writeMeshTaskHistoryJson(snapshot.taskHistory_);
+    if (!taskHistory.succeeded())
+    { return QObject::tr("The meshing task history is invalid or exceeds limits."); }
+    addBytes(TaskHistoryPath, "task-history", taskHistory.bytes);
+  }
+  const auto historyBytes = encodeHealingHistoryJson(snapshot.healingHistory_);
+  if (!historyBytes) { return QObject::tr("The geometry healing history is invalid."); }
+  addBytes(HistoryPath, "healing-history", *historyBytes);
+  if (!snapshot.healingHistory_.operations.empty())
+  {
+    if (snapshot.healingSnapshots_.size() != snapshot.healingHistory_.operations.size())
+    { return QObject::tr("The geometry undo snapshots do not match the healing history."); }
+    for (std::size_t i = 0; i < snapshot.healingHistory_.operations.size(); ++i)
+    {
+      const auto& op = snapshot.healingHistory_.operations[i];
+      const auto& snap = snapshot.healingSnapshots_[i];
+      const QString opId = QString::fromStdString(op.operationId);
+      if (snap.operationId != op.operationId || !validOperationId(opId)
+        || snap.beforeXcafBytes.empty() || snap.afterXcafBytes.empty()
+        || static_cast<qint64>(snap.beforeXcafBytes.size()) > MaximumXcafBytes
+        || static_cast<qint64>(snap.afterXcafBytes.size()) > MaximumXcafBytes)
+      {
+        return QObject::tr("The geometry undo snapshots are invalid or exceed package limits.");
+      }
+      addBytes(QString("%1%2.xbf").arg(SnapshotsPrefix, opId), "undo-snapshot",
+        QByteArray(reinterpret_cast<const char*>(snap.beforeXcafBytes.data()),
+          static_cast<qsizetype>(snap.beforeXcafBytes.size())));
+      addBytes(QString("%1%2-after.xbf").arg(SnapshotsPrefix, opId), "undo-snapshot",
+        QByteArray(reinterpret_cast<const char*>(snap.afterXcafBytes.data()),
+          static_cast<qsizetype>(snap.afterXcafBytes.size())));
+    }
+  }
+  if (snapshot.validationReport_ && snapshot.geometryRevision_ > 0
+    && snapshot.validationReport_->revision == snapshot.geometryRevision_
+    && snapshot.validationReport_->status == domain::GeometryValidationReportStatus::Completed)
+  {
+    const auto reportBytes = encodeValidationReportJson(*snapshot.validationReport_);
+    if (!reportBytes) { return QObject::tr("The geometry validation report exceeds limits."); }
+    addBytes(ReportPath, "geometry-report", *reportBytes);
+  }
 
   QTemporaryDir work;
   std::optional<domain::GeometryDocument> document;
@@ -456,7 +911,8 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   const auto healing = loadBytes(archive, HistoryPath, MaximumProjectJsonBytes);
   if (!bytes || !settingsBytes || !healing || !manifest.requiredFeatures.contains(PackageFeature))
   { return {{}, QObject::tr("This project snapshot format is unsupported or incomplete.")}; }
-  if (*healing != EmptyHealingHistory)
+  domain::HealingHistory decodedHistory;
+  if (!decodeHealingHistoryJson(*healing, decodedHistory))
   { return {{}, QObject::tr("This project uses an unsupported healing history.")}; }
 
   const auto json = QJsonDocument::fromJson(*bytes);
@@ -471,12 +927,15 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
     || root.value("projectId").toString() != manifest.projectId)
   { return {{}, QObject::tr("The project metadata, revisions, or settings are invalid.")}; }
 
-  constexpr std::array supportedPaths{ProjectPath, HistoryPath, SettingsPath,
-    SourcePath, XcafPath, MeshPath, QualityPath};
+  constexpr std::array supportedPaths{ProjectPath, HistoryPath, ReportPath, SettingsPath,
+    TaskHistoryPath, SourcePath, XcafPath, MeshPath, QualityPath};
   for (const auto& entry : manifest.entries)
   {
+    const bool isUndoSnapshot = entry.role == "undo-snapshot"
+      && entry.path.startsWith(SnapshotsPrefix) && entry.path.endsWith(".xbf");
     if (std::none_of(supportedPaths.begin(), supportedPaths.end(),
         [&entry](const char* supported) { return entry.path == supported; })
+      && !isUndoSnapshot
       && !(entry.role == "log" && entry.path.startsWith("logs/")))
     { return {{}, QObject::tr("Unsupported project resource (%1).").arg(entry.path)}; }
   }
@@ -485,7 +944,48 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   project.identity = {manifest.projectId, manifest.createdAt};
   project.settings = *settings.settings;
   project.lastMeshRevision = *meshRevision;
+  project.healingHistory = std::move(decodedHistory);
   project.missingOptionalLogs = archive.missingOptionalLogs();
+  for (const auto& op : project.healingHistory.operations)
+  {
+    const QString opId = QString::fromStdString(op.operationId);
+    const auto beforeBytes = loadBytes(archive,
+      QString("%1%2.xbf").arg(SnapshotsPrefix, opId), MaximumXcafBytes);
+    const auto afterBytes = loadBytes(archive,
+      QString("%1%2-after.xbf").arg(SnapshotsPrefix, opId), MaximumXcafBytes);
+    if (!beforeBytes || !afterBytes)
+    {
+      return {{}, QObject::tr("The geometry undo snapshot for operation %1 is missing or invalid.").arg(opId)};
+    }
+    geometry::HealingUndoSnapshot snap;
+    snap.operationId = op.operationId;
+    snap.beforeXcafBytes.assign(
+      reinterpret_cast<const std::uint8_t*>(beforeBytes->constData()),
+      reinterpret_cast<const std::uint8_t*>(beforeBytes->constData()) + beforeBytes->size());
+    snap.afterXcafBytes.assign(
+      reinterpret_cast<const std::uint8_t*>(afterBytes->constData()),
+      reinterpret_cast<const std::uint8_t*>(afterBytes->constData()) + afterBytes->size());
+    project.healingSnapshots.push_back(std::move(snap));
+  }
+  if (entryFor(manifest, TaskHistoryPath) != nullptr)
+  {
+    const auto taskHistoryBytes = loadBytes(archive, TaskHistoryPath, MaximumMeshTaskHistoryJsonBytes);
+    if (!taskHistoryBytes)
+    { return {{}, QObject::tr("The stored meshing task history could not be read.")}; }
+    const auto decodedTasks = readMeshTaskHistoryJson(*taskHistoryBytes);
+    if (!decodedTasks.succeeded())
+    { return {{}, QObject::tr("The stored meshing task history is invalid.")}; }
+    project.taskHistory = *decodedTasks.history;
+  }
+  if (entryFor(manifest, ReportPath) != nullptr)
+  {
+    const auto reportBytes = loadBytes(archive, ReportPath, MaximumProjectJsonBytes);
+    if (!reportBytes)
+    { return {{}, QObject::tr("The stored geometry validation report could not be read.")}; }
+    project.validationReport = decodeValidationReportJson(*reportBytes, *revision);
+    if (!project.validationReport)
+    { return {{}, QObject::tr("The stored geometry validation report is invalid.")}; }
+  }
   if (hasGeometry)
   {
     const auto source = root.value("source").toObject();

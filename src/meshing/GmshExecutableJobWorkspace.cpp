@@ -65,6 +65,13 @@ QString modeId(domain::MeshGenerationMode mode)
     : QStringLiteral("independent-solids");
 }
 
+QString optimizationModeId(domain::MeshOptimizationMode mode)
+{
+  return mode == domain::MeshOptimizationMode::MultiPass
+    ? QStringLiteral("multi-pass")
+    : QStringLiteral("standard");
+}
+
 bool isEmptyDirectory(const QString& path)
 {
   const QDir directory(path);
@@ -335,9 +342,141 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
       brep.artifact->sha256,
       map.artifact->path,
       map.artifact->sha256,
+      {},
+      {},
       root.filePath("output/gmsh-intermediate.msh"),
       root.filePath("output/result.meshbin"),
       root.filePath("output/geometry-map-result.json"),
+      root.filePath("output/quality.json"),
+      root.filePath("output/result.json"),
+    },
+    GmshJobWorkspaceErrorCode::None,
+    {},
+  };
+}
+
+GmshJobWorkspaceResult prepareGmshOptimizeJobWorkspace(
+  const GmshOptimizeJobWorkspaceRequest& request)
+{
+  const QFileInfo meshBinaryInfo(request.sourceMeshBinary);
+  const QFileInfo workspaceInfo(request.workspace);
+  const bool revisionFitsJson =
+    request.optimization.sourceGeometryRevision
+      <= static_cast<domain::GeometryRevision>(std::numeric_limits<qint64>::max())
+    && request.optimization.targetMeshRevision
+      <= static_cast<domain::MeshRevision>(std::numeric_limits<qint64>::max());
+  if (!QDir::isAbsolutePath(request.workspace)
+    || !QDir::isAbsolutePath(request.sourceMeshBinary)
+    || !meshBinaryInfo.isFile() || meshBinaryInfo.isSymbolicLink()
+    || meshBinaryInfo.suffix().compare("meshbin", Qt::CaseInsensitive) != 0
+    || !isSha256(request.expectedMeshBinarySha256)
+    || !hasValidJobId(request.jobId)
+    || !revisionFitsJson
+    || request.maximumMeshBinaryBytes == 0
+    || !domain::isValidMeshOptimizationRequest(request.optimization)
+    || !domain::isValidMeshingResourceLimits(request.resourceLimits)
+    || (workspaceInfo.exists()
+      && (!workspaceInfo.isDir() || workspaceInfo.isSymbolicLink())))
+  {
+    return fail(GmshJobWorkspaceErrorCode::InvalidRequest,
+      "Workspace, input mesh, identity, revisions, budget, or optimization settings are invalid");
+  }
+  if (workspaceInfo.exists() && !isEmptyDirectory(request.workspace))
+  {
+    return fail(GmshJobWorkspaceErrorCode::WorkspaceNotEmpty,
+      "Job workspace must be empty");
+  }
+  if (meshBinaryInfo.size() <= 0)
+  {
+    return fail(GmshJobWorkspaceErrorCode::GeometryReadFailed,
+      "Input neutral mesh must be non-empty");
+  }
+  if (static_cast<std::uint64_t>(meshBinaryInfo.size())
+    > request.maximumMeshBinaryBytes)
+  {
+    return fail(GmshJobWorkspaceErrorCode::GeometryTooLarge,
+      "Input neutral mesh exceeds the byte budget");
+  }
+
+  const QString workspace = QDir::cleanPath(request.workspace);
+  const QDir root(workspace);
+  if (!QDir().mkpath(root.filePath("mesh"))
+    || !QDir().mkpath(root.filePath("output"))
+    || !QDir().mkpath(root.filePath("logs")))
+  {
+    return fail(GmshJobWorkspaceErrorCode::DirectoryCreationFailed,
+      "Cannot create controlled optimization workspace directories");
+  }
+
+  const ArtifactCopyResult inputMesh = copyArtifact(
+    request.sourceMeshBinary,
+    root.filePath("mesh/input.meshbin"),
+    request.expectedMeshBinarySha256,
+    request.maximumMeshBinaryBytes,
+    GmshJobWorkspaceErrorCode::GeometryReadFailed,
+    GmshJobWorkspaceErrorCode::GeometryWriteFailed,
+    u"neutral mesh");
+  if (!inputMesh.artifact)
+  {
+    return fail(inputMesh.error, inputMesh.detail);
+  }
+
+  const QString requestPath = root.filePath("request.json");
+  const QJsonObject requestJson{
+    {"protocol", QJsonObject{{"major", ProtocolMajor}, {"minor", ProtocolMinor}}},
+    {"jobKind", "optimize"},
+    {"jobId", request.jobId},
+    {"sourceGeometryRevision",
+      static_cast<qint64>(request.optimization.sourceGeometryRevision)},
+    {"targetMeshRevision",
+      static_cast<qint64>(request.optimization.targetMeshRevision)},
+    {"input", QJsonObject{
+      {"meshBinaryPath", "mesh/input.meshbin"},
+      {"sha256", inputMesh.artifact->sha256},
+    }},
+    {"output", QJsonObject{
+      {"meshPath", "output/gmsh-intermediate.msh"},
+      {"meshBinaryPath", "output/result.meshbin"},
+      {"resultPath", "output/result.json"},
+      {"qualityPath", "output/quality.json"},
+    }},
+    {"optimization", QJsonObject{
+      {"mode", optimizationModeId(request.optimization.mode)},
+      {"maximumThreads",
+        static_cast<qint64>(request.optimization.maximumThreads)},
+    }},
+    {"resourceLimits", QJsonObject{
+      {"maximumElapsedMilliseconds",
+        static_cast<qint64>(request.resourceLimits.maximumElapsedMilliseconds)},
+      {"maximumWorkingSetBytes",
+        static_cast<qint64>(request.resourceLimits.maximumWorkingSetBytes)},
+    }},
+  };
+  const QByteArray requestBytes =
+    QJsonDocument(requestJson).toJson(QJsonDocument::Indented);
+  QSaveFile requestOutput(requestPath);
+  if (!requestOutput.open(QIODevice::WriteOnly)
+    || requestOutput.write(requestBytes) != requestBytes.size()
+    || !requestOutput.commit())
+  {
+    return fail(GmshJobWorkspaceErrorCode::RequestWriteFailed,
+      QString("Cannot seal optimization request.json: %1")
+        .arg(requestOutput.errorString()));
+  }
+
+  return {
+    PreparedGmshExecutableJob{
+      workspace,
+      requestPath,
+      {},
+      {},
+      {},
+      {},
+      inputMesh.artifact->path,
+      inputMesh.artifact->sha256,
+      root.filePath("output/gmsh-intermediate.msh"),
+      root.filePath("output/result.meshbin"),
+      {},
       root.filePath("output/quality.json"),
       root.filePath("output/result.json"),
     },

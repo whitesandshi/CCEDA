@@ -5,12 +5,14 @@
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStyle>
+#include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -77,6 +79,12 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   generateButton_->setAccessibleName(tr("Generate mesh"));
   generateButton_->setToolTip(tr("Generate a volume mesh for the current geometry"));
 
+  optimizeButton_ =
+      new QPushButton(style()->standardIcon(QStyle::SP_DialogApplyButton), tr("Optimize Mesh"), this);
+  optimizeButton_->setObjectName("optimizeMeshButton");
+  optimizeButton_->setAccessibleName(tr("Optimize mesh"));
+  optimizeButton_->setToolTip(tr("Optimize tetrahedral quality of the current mesh"));
+
   cancelButton_ =
       new QPushButton(style()->standardIcon(QStyle::SP_DialogCancelButton), tr("Cancel"), this);
   cancelButton_->setObjectName("cancelMeshButton");
@@ -93,6 +101,7 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   settings->addWidget(mode_);
   settings->addStretch(1);
   settings->addWidget(generateButton_);
+  settings->addWidget(optimizeButton_);
   settings->addWidget(cancelButton_);
   layout->addLayout(settings);
 
@@ -218,14 +227,58 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
 
   status_ = new QLabel(tr("Import a meshable STEP model"), this);
   status_->setObjectName("meshingStatus");
+  settingsMismatch_ = new QLabel(
+    tr("Settings changed since the current mesh was generated; remesh to apply."), this);
+  settingsMismatch_->setObjectName("meshingSettingsMismatch");
+  settingsMismatch_->setWordWrap(true);
+  settingsMismatch_->setStyleSheet(QStringLiteral("color: #b45309; font-weight: 600;"));
+  settingsMismatch_->setVisible(false);
   summary_ = new QLabel(this);
   summary_->setObjectName("meshingSummary");
   summary_->setWordWrap(true);
   summary_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
   layout->addWidget(status_);
+  layout->addWidget(settingsMismatch_);
   layout->addWidget(summary_);
 
+  taskHistoryToggle_ = new QToolButton(this);
+  taskHistoryToggle_->setObjectName("taskHistoryToggle");
+  taskHistoryToggle_->setText(tr("Task History (0)"));
+  taskHistoryToggle_->setAccessibleName(tr("Meshing task history"));
+  taskHistoryToggle_->setCheckable(true);
+  taskHistoryToggle_->setArrowType(Qt::RightArrow);
+  taskHistoryToggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  layout->addWidget(taskHistoryToggle_, 0, Qt::AlignLeft);
+
+  taskHistoryTable_ = new QTableWidget(0, 7, this);
+  taskHistoryTable_->setObjectName("meshingTaskHistoryTable");
+  taskHistoryTable_->setAccessibleName(tr("Meshing job history summaries"));
+  taskHistoryTable_->setHorizontalHeaderLabels({
+    tr("Job ID"), tr("Kind"), tr("Outcome"), tr("Revisions"),
+    tr("Elements"), tr("Time / Peak"), tr("Error")});
+  taskHistoryTable_->setAlternatingRowColors(true);
+  taskHistoryTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  taskHistoryTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  taskHistoryTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+  taskHistoryTable_->verticalHeader()->hide();
+  taskHistoryTable_->verticalHeader()->setDefaultSectionSize(22);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+  taskHistoryTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+  taskHistoryTable_->setVisible(false);
+  layout->addWidget(taskHistoryTable_);
+
+  connect(taskHistoryToggle_, &QToolButton::toggled, this, [this](bool expanded) {
+    taskHistoryToggle_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    taskHistoryTable_->setVisible(expanded);
+  });
+
   connect(generateButton_, &QPushButton::clicked, this, [this] { requestGeneration(); });
+  connect(optimizeButton_, &QPushButton::clicked, this, &MeshingTaskPanel::optimizeRequested);
   connect(cancelButton_, &QPushButton::clicked, this, &MeshingTaskPanel::cancelRequested);
   connect(advancedSettings_, &QToolButton::toggled, this, [this](bool expanded) {
     advancedSettings_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
@@ -267,7 +320,7 @@ void MeshingTaskPanel::setGeometryAvailable(bool available)
   geometryAvailable_ = available;
   if (!busy_)
   {
-    generateButton_->setEnabled(geometryAvailable_ && !generationBlocked_);
+    updateActionButtons();
     status_->setText(geometryAvailable_ ? tr("Ready to generate mesh")
                                         : tr("Import a meshable STEP model"));
     if (!geometryAvailable_)
@@ -277,12 +330,46 @@ void MeshingTaskPanel::setGeometryAvailable(bool available)
   }
 }
 
+void MeshingTaskPanel::setMeshReady(bool ready)
+{
+  meshReady_ = ready;
+  if (!busy_)
+  {
+    updateActionButtons();
+  }
+}
+
+void MeshingTaskPanel::setExportBlocked(bool blocked)
+{
+  exportBlocked_ = blocked;
+  if (!busy_)
+  {
+    updateActionButtons();
+  }
+}
+
+void MeshingTaskPanel::setSettingsMismatch(bool mismatched)
+{
+  if (settingsMismatch_ != nullptr)
+  {
+    settingsMismatch_->setVisible(mismatched && meshReady_);
+  }
+}
+
+void MeshingTaskPanel::updateActionButtons()
+{
+  generateButton_->setEnabled(!busy_ && geometryAvailable_ && !generationBlocked_);
+  optimizeButton_->setEnabled(
+    !busy_ && meshReady_ && !generationBlocked_ && !exportBlocked_);
+  cancelButton_->setEnabled(busy_);
+}
+
 void MeshingTaskPanel::setGenerationBlocked(bool blocked)
 {
   generationBlocked_ = blocked;
   if (!busy_)
   {
-    generateButton_->setEnabled(geometryAvailable_ && !generationBlocked_);
+    updateActionButtons();
   }
 }
 
@@ -338,8 +425,7 @@ void MeshingTaskPanel::setBusy(bool busy)
   mode_->setEnabled(!busy_);
   advancedSettings_->setEnabled(!busy_);
   advancedSettingsPanel_->setEnabled(!busy_);
-  generateButton_->setEnabled(!busy_ && geometryAvailable_ && !generationBlocked_);
-  cancelButton_->setEnabled(busy_);
+  updateActionButtons();
 }
 
 void MeshingTaskPanel::requestGeneration()
@@ -397,6 +483,8 @@ void MeshingTaskPanel::applySettings(domain::MeshGenerationMode mode,
 
 void MeshingTaskPanel::resetTaskResult()
 {
+  meshReady_ = false;
+  setSettingsMismatch(false);
   progress_->setRange(0, 100);
   progress_->setValue(0);
   summary_->clear();
@@ -408,6 +496,8 @@ void MeshingTaskPanel::showRestoredMesh(const domain::MeshModel& mesh,
   const application::AcceptedMeshQuality& quality)
 {
   resetTaskResult();
+  meshReady_ = true;
+  updateActionButtons();
   progress_->setValue(100);
   status_->setText(tr("Mesh ready"));
   summary_->setText(tr("Revision %1 | %2 nodes | %3 triangles | %4 tetrahedra | Quality valid")

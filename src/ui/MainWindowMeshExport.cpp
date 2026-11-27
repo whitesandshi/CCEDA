@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "MeshingTaskPanel.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -167,14 +168,30 @@ void MainWindow::meshExportFinished(
 void MainWindow::updateMeshExportAction()
 {
   updateProjectActions();
-  if (exportMeshAction_ == nullptr)
+  const bool exportRunning =
+    meshExportController_ != nullptr && meshExportController_->isRunning();
+  const bool meshReady = projectState_.meshState() == domain::MeshState::Ready;
+  if (exportMeshAction_ != nullptr)
   {
-    return;
+    exportMeshAction_->setEnabled(projectState_.canExportMesh()
+      && meshExportController_ != nullptr
+      && !exportRunning
+      && !importProgress_ && !projectProgress_
+      && !meshingActive_);
   }
-  exportMeshAction_->setEnabled(projectState_.canExportMesh()
-    && meshExportController_ != nullptr
-    && !meshExportController_->isRunning()
-    && !importProgress_ && !projectProgress_
-    && !meshingActive_);
+  if (optimizeMeshAction_ != nullptr)
+  {
+    optimizeMeshAction_->setEnabled(meshReady
+      && !exportRunning
+      && !importProgress_ && !projectProgress_
+      && !meshingActive_
+      && !meshPresentationPending_
+      && !healingActive_);
+  }
+  if (meshingPanel_ != nullptr)
+  {
+    meshingPanel_->setMeshReady(meshReady);
+    meshingPanel_->setExportBlocked(exportRunning);
+  }
 }
 }

@@ -2,6 +2,7 @@
 
 #include "domain/Revisions.h"
 #include "domain/MeshGenerationSettings.h"
+#include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
 
 #include <QString>
@@ -26,6 +27,17 @@ struct GmshSnapshotJobWorkspaceRequest
   domain::MeshGenerationMode mode = domain::MeshGenerationMode::IndependentSolids;
 };
 
+struct GmshOptimizeJobWorkspaceRequest
+{
+  QString workspace;
+  QString sourceMeshBinary;
+  QString expectedMeshBinarySha256;
+  QString jobId;
+  domain::MeshOptimizationRequest optimization;
+  domain::MeshingResourceLimits resourceLimits;
+  std::uint64_t maximumMeshBinaryBytes = 0;
+};
+
 struct PreparedGmshExecutableJob
 {
   QString workspace;
@@ -34,6 +46,8 @@ struct PreparedGmshExecutableJob
   QString geometrySha256;
   QString geometryMapPath;
   QString geometryMapSha256;
+  QString inputMeshBinaryPath;
+  QString inputMeshBinarySha256;
   QString meshPath;
   QString meshBinaryPath;
   QString geometryMapResultPath;
@@ -73,4 +87,8 @@ struct GmshJobWorkspaceResult
 // digests bind the job to the artifacts produced for one geometry revision.
 [[nodiscard]] GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
   const GmshSnapshotJobWorkspaceRequest& request);
+
+// Copies and seals a committed neutral mesh binary for Worker optimization.
+[[nodiscard]] GmshJobWorkspaceResult prepareGmshOptimizeJobWorkspace(
+  const GmshOptimizeJobWorkspaceRequest& request);
 }
