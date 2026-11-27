@@ -6,7 +6,7 @@ Depends on: [00-prd.md](00-prd.md), [01-domain-model.md](01-domain-model.md), [0
 
 ## 1. Principles
 
-- Verification is manual and click-driven; no automation framework is required.
+- Manual click-driven desktop acceptance complements the automated CTest suite (`ctest --preset release` / `ctest --preset relwithdebinfo`, 40 tests); manual acceptance remains required for full end-to-end visual and large-model release gates.
 - Every candidate build uses the same model set and steps.
 - Failures record stage, stable code, model, settings, and log path.
 - "No crash" is not functional success.
@@ -112,8 +112,8 @@ Expected: assembly, metadata, geometry, current mesh, settings, reports, and rev
 
 ### AC-015 Export
 
-Export a Ready mesh to `.msh` and read it with Gmsh or a compatible reader.  
-Expected: node/triangle/tetra/region counts agree, coordinates are millimeters, and stale/failed meshes cannot export.
+Export a Ready mesh to `.msh` (verifying both ASCII MSH 4.1 and Binary MSH 4.1 options in the export dialog) and read it back with Gmsh or a compatible reader.  
+Expected: node/triangle/tetra/region counts agree, coordinates are millimeters, region Physical Groups match, and stale/failed meshes cannot export.
 
 ### AC-016 Save Failure Protection
 
@@ -123,7 +123,7 @@ Expected: previous `.cceda` remains readable, temporary file does not replace it
 #### Scope of the Current Save/Open Checks
 
 - For the current desktop smoke test, import a copy of a STEP file, generate a mesh, and save the project. Close the workbench and move the STEP copy out of the import path. Reopen the `.cceda` and check the assembly, meshing settings, current mesh, and accepted quality. Remesh, save to the same project, and reopen it again to verify that the new mesh and quality were saved.
-- The full AC-014 still requires restoration of healing history and geometry validation reports.
+- Automated `.cceda` persistence tests (`persistence.project_package`, `persistence.project_resources`, `persistence.mesh_task_history_json`, and `persistence.quality_coloring_json`) now verify full roundtrip restoration of healing history (`geometry/healing-history.json`), reachable paired undo snapshots (`geometry/snapshots/*.xbf`, including graceful recovery when snapshots are damaged), geometry validation reports (`geometry/report.json`), lightweight meshing task history (`mesh/task-history.json`), and persisted quality coloring policy (`mesh/quality-coloring.json`) without the external STEP file. Full AC-014 desktop sign-off still requires interactive GUI confirmation of those restored panels on the candidate model set.
 - The automated `persistence.project_package` test simulates a locked destination and checks that the previous archive remains readable, the staging file is removed, and a retry publishes new settings. AC-016 also requires a desktop check of the error dialog and workbench log after a failed save.
 
 ## 5. Evidence
@@ -177,7 +177,7 @@ Release x64 from `db4b219` and the accepted-issue navigation change, on Windows
 
 ## 7. Accepted Risks
 
-- No automated tests means higher regression risk during refactoring.
+- Automated CTest coverage (40 tests) guards core domain, geometry, persistence, quality, Worker protocol, and UI panel logic, while interactive 3D OpenGL rendering and large-scale (M-10) desktop workflows still rely on manual acceptance.
 - No autosave means unsaved work can be lost after abnormal exit.
 - No local remeshing means a local quality defect may require full remeshing.
 - Complex gaps, slivers, and non-manifold interfaces can still defeat conformal meshing.

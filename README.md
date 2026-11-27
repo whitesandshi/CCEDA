@@ -17,7 +17,7 @@ CCEDA is a solver-neutral geometry and mesh preprocessing desktop application. T
 - Prepare an isolated job workspace from revision-bound BREP and geometry-map artifacts, validating both SHA-256 digests and publishing the request last.
 - Launch that Worker asynchronously from a main-process client that validates control messages, job identity, geometry revision, and output digests before publishing a result.
 - Convert bounded ASCII MSH 4.1 output to the neutral mesh contract using stable typed entity mappings.
-- Export a committed neutral mesh to an exclusively created staged ASCII MSH 4.1 file with stable tags and region Physical Groups.
+- Export a committed neutral mesh to an exclusively created staged ASCII or little-endian Binary MSH 4.1 file with stable tags and region Physical Groups.
 - Publish a move-only staged export only after rechecking exact mesh identity and revisions, using same-directory Windows replacement that preserves the final file on failure.
 - Export the current mesh from the workbench through a save dialog, background MSH staging, owner-thread revision recheck, and typed success or failure feedback.
 - Write a versioned `MeshRevision=0` neutral `result.meshbin` Worker artifact, then verify and strictly decode it in the main process.
@@ -43,7 +43,7 @@ CCEDA is a solver-neutral geometry and mesh preprocessing desktop application. T
 
 ## Build
 
-The default preset expects these existing installations:
+The default configuration expects these existing installations:
 
 ```text
 Qt:   E:\Qt\6.8.3\msvc2022_64
@@ -51,17 +51,26 @@ OCCT: D:\Projects\OpenCASCADE-8.0.0\install
 Gmsh: D:\Projects\gmsh\install\bin\gmsh.exe
 ```
 
-Configure and build from a Visual Studio developer prompt or a regular terminal with CMake available:
+You can override any local dependency path without editing tracked files by either:
+- Setting environment variables before configure: `CCEDA_QT_ROOT`, `OpenCASCADE_DIR` (or `CCEDA_OCCT_ROOT`), `CCEDA_GMSH_EXECUTABLE`, and optionally `CCEDA_TEST_STEP_FILE`;
+- Creating an untracked `CMakeUserPresets.json` that inherits `"vs2022-x64"` and overrides `cacheVariables`; or
+- Passing `-DCCEDA_QT_ROOT=...`, `-DOpenCASCADE_DIR=...`, or `-DCCEDA_GMSH_EXECUTABLE=...` on the `cmake` command line.
+
+Configure, build, and test from a Visual Studio developer prompt or a regular terminal with CMake available:
 
 ```powershell
 cmake --preset vs2022-x64
 cmake --build --preset release
 ctest --preset release
+
+# Source-level debugging with .pdb symbols (links Release /MD CRT, compatible with Release OCCT/Qt DLLs):
+cmake --build --preset relwithdebinfo
+ctest --preset relwithdebinfo
 ```
 
-Open `build-vs2022\CCEDA.sln` in Visual Studio 2022 for normal development. The solution intentionally contains only the `Release | x64` configuration because the installed OCCT libraries are Release builds.
+Open `build-vs2022\CCEDA.sln` in Visual Studio 2022 for normal development. Both `Release | x64` and `RelWithDebInfo | x64` are supported: `RelWithDebInfo` uses the same `/MD` Release CRT as the installed Release OCCT 8.0.0 and Qt 6.8.3 DLLs while emitting `.pdb` debug symbols (`/Zi` + `/DEBUG`) for breakpoints and stack traces. `Debug | x64` (`/MDd`) remains disabled because only Release OCCT libraries are installed.
 
-The build deploys the required Qt and OCCT runtime files beside `build-vs2022\Release\CCEDA.exe`, builds `cceda_gmsh_worker.exe` in the same directory, and configures the documented Gmsh executable path. The application configures OCCT resource paths itself.
+The build deploys the required Qt and OCCT runtime files beside `build-vs2022\<Config>\CCEDA.exe`, builds `cceda_gmsh_worker.exe` in the same directory, and configures the documented Gmsh executable path. The application configures OCCT resource paths itself.
 
 ## Product specifications
 

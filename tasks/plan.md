@@ -364,9 +364,9 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 39: Build Ergonomics, `RelWithDebInfo` Debugging, And Spec Sync
 
-- [ ] Enable `RelWithDebInfo` alongside `Release` in `CMakeLists.txt` and `CMakePresets.json` (both link MSVC `/MD` Release CRT, preserving full binary compatibility with Release OCCT/Qt DLLs while emitting `.pdb` symbols for Visual Studio source-level debugging).
-- [ ] Allow environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths while keeping current defaults intact.
-- [ ] Synchronize outdated statements in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with the current codebase (automated CTest suite, Binary MSH 4.1 export, and persisted healing/coloring/task-history state).
+- [x] Enable `RelWithDebInfo` alongside `Release` in `CMakeLists.txt` and `CMakePresets.json` (both link MSVC `/MD` Release CRT, preserving full binary compatibility with Release OCCT/Qt DLLs while emitting `.pdb` symbols for Visual Studio source-level debugging).
+- [x] Allow environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths while keeping current defaults intact.
+- [x] Synchronize outdated statements in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with the current codebase (automated CTest suite, Binary MSH 4.1 export, and persisted healing/coloring/task-history state).
 
 ### Phase 40: `MeshModel` Memory Compaction And Quality/Validation Hot-Path Optimization
 

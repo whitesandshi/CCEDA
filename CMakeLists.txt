@@ -3,8 +3,10 @@ cmake_minimum_required(VERSION 3.24)
 project(CCEDA VERSION 0.2.0 LANGUAGES C CXX)
 
 if(MSVC AND CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_CONFIGURATION_TYPES "Release" CACHE STRING "Supported configurations" FORCE)
+    set(CMAKE_CONFIGURATION_TYPES "Release;RelWithDebInfo" CACHE STRING "Supported configurations" FORCE)
 endif()
+
+set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO RelWithDebInfo Release)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,15 +15,38 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 include(CTest)
 
+if(DEFINED ENV{CCEDA_QT_ROOT} AND NOT "$ENV{CCEDA_QT_ROOT}" STREQUAL "")
+    set(_cceda_default_qt_root "$ENV{CCEDA_QT_ROOT}")
+else()
+    set(_cceda_default_qt_root "E:/Qt/6.8.3/msvc2022_64")
+endif()
 set(CCEDA_QT_ROOT
-    "E:/Qt/6.8.3/msvc2022_64"
-    CACHE PATH "Qt kit root")
+    "${_cceda_default_qt_root}"
+    CACHE PATH "Qt kit root (override via CCEDA_QT_ROOT env var, -DCCEDA_QT_ROOT, or CMakeUserPresets.json)")
+
+if(DEFINED ENV{OpenCASCADE_DIR} AND NOT "$ENV{OpenCASCADE_DIR}" STREQUAL "")
+    set(_cceda_default_occt_dir "$ENV{OpenCASCADE_DIR}")
+elseif(DEFINED ENV{CCEDA_OCCT_ROOT} AND NOT "$ENV{CCEDA_OCCT_ROOT}" STREQUAL "")
+    if(EXISTS "$ENV{CCEDA_OCCT_ROOT}/OpenCASCADEConfig.cmake")
+        set(_cceda_default_occt_dir "$ENV{CCEDA_OCCT_ROOT}")
+    else()
+        set(_cceda_default_occt_dir "$ENV{CCEDA_OCCT_ROOT}/cmake")
+    endif()
+else()
+    set(_cceda_default_occt_dir "D:/Projects/OpenCASCADE-8.0.0/install/cmake")
+endif()
 set(OpenCASCADE_DIR
-    "D:/Projects/OpenCASCADE-8.0.0/install/cmake"
-    CACHE PATH "Directory containing OpenCASCADEConfig.cmake")
+    "${_cceda_default_occt_dir}"
+    CACHE PATH "Directory containing OpenCASCADEConfig.cmake (override via OpenCASCADE_DIR/CCEDA_OCCT_ROOT env var, -DOpenCASCADE_DIR, or CMakeUserPresets.json)")
+
+if(DEFINED ENV{CCEDA_GMSH_EXECUTABLE} AND NOT "$ENV{CCEDA_GMSH_EXECUTABLE}" STREQUAL "")
+    set(_cceda_default_gmsh_executable "$ENV{CCEDA_GMSH_EXECUTABLE}")
+else()
+    set(_cceda_default_gmsh_executable "D:/Projects/gmsh/install/bin/gmsh.exe")
+endif()
 set(CCEDA_GMSH_EXECUTABLE
-    "D:/Projects/gmsh/install/bin/gmsh.exe"
-    CACHE FILEPATH "Gmsh executable used by Worker integration tests")
+    "${_cceda_default_gmsh_executable}"
+    CACHE FILEPATH "Gmsh executable used by workbench and Worker integration tests (override via CCEDA_GMSH_EXECUTABLE env var, -DCCEDA_GMSH_EXECUTABLE, or CMakeUserPresets.json)")
 
 list(PREPEND CMAKE_PREFIX_PATH "${CCEDA_QT_ROOT}")
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent LinguistTools)
@@ -32,6 +57,29 @@ find_package(OpenCASCADE CONFIG REQUIRED COMPONENTS
     Visualization
     ApplicationFramework
     DataExchange)
+
+# OpenCASCADE ships Release-only compile definitions ($<$<CONFIG:Release>:...>);
+# mirror them for RelWithDebInfo so OCCT/Windows headers compile identically while
+# linking the same Release CRT (/MD) and emitting .pdb debug symbols.
+get_directory_property(_cceda_occt_dir_defs COMPILE_DEFINITIONS)
+foreach(_cceda_def IN LISTS _cceda_occt_dir_defs)
+    if(_cceda_def MATCHES "^\\$<\\$<CONFIG:Release>:(.+)>$")
+        set_property(DIRECTORY APPEND PROPERTY COMPILE_DEFINITIONS
+            "$<$<CONFIG:RelWithDebInfo>:${CMAKE_MATCH_1}>")
+    endif()
+endforeach()
+
+if(DEFINED ENV{CCEDA_TEST_STEP_FILE} AND NOT "$ENV{CCEDA_TEST_STEP_FILE}" STREQUAL "")
+    set(_cceda_default_test_step_file "$ENV{CCEDA_TEST_STEP_FILE}")
+elseif(DEFINED OpenCASCADE_INSTALL_PREFIX AND EXISTS "${OpenCASCADE_INSTALL_PREFIX}/data/step/screw.step")
+    set(_cceda_default_test_step_file "${OpenCASCADE_INSTALL_PREFIX}/data/step/screw.step")
+else()
+    set(_cceda_default_test_step_file "D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step")
+endif()
+set(CCEDA_TEST_STEP_FILE
+    "${_cceda_default_test_step_file}"
+    CACHE FILEPATH "Sample STEP file used by geometry and meshing integration tests (override via CCEDA_TEST_STEP_FILE env var or CMakeUserPresets.json)")
+
 qt_standard_project_setup()
 
 add_library(cceda_domain STATIC
@@ -445,7 +493,7 @@ if(BUILD_TESTING)
         COMMAND cceda_meshing_worker_tests
                 $<TARGET_FILE:cceda_gmsh_worker>
                 ${CCEDA_GMSH_EXECUTABLE}
-                D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step)
+                "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(meshing.worker_process PROPERTIES
         TIMEOUT 30
         LABELS "integration;meshing"
@@ -609,7 +657,7 @@ if(BUILD_TESTING)
         COMMAND cceda_gmsh_worker_client_tests
                 $<TARGET_FILE:cceda_gmsh_worker>
                 ${CCEDA_GMSH_EXECUTABLE}
-                D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step)
+                "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(meshing.worker_client PROPERTIES
         TIMEOUT 70
         LABELS "integration;meshing"
@@ -658,7 +706,7 @@ if(BUILD_TESTING)
         COMMAND cceda_meshing_job_controller_tests
                 $<TARGET_FILE:cceda_gmsh_worker>
                 ${CCEDA_GMSH_EXECUTABLE}
-                D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step)
+                "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(application.meshing_job_controller PROPERTIES
         TIMEOUT 90
         LABELS "integration;application;meshing"
@@ -668,7 +716,7 @@ if(BUILD_TESTING)
     target_link_libraries(cceda_project_package_tests PRIVATE cceda_project_package
         cceda_project_zip cceda_geometry_occ TKDESTEP TKXCAF TKPrim TKBRep)
     add_test(NAME persistence.project_package COMMAND cceda_project_package_tests
-        "D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step")
+        "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(persistence.project_package PROPERTIES TIMEOUT 30
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin;PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 
@@ -683,7 +731,7 @@ if(BUILD_TESTING)
     add_test(
         NAME geometry.import_step
         COMMAND cceda_geometry_import_tests
-                "D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step")
+                "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(geometry.import_step PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 
@@ -699,7 +747,7 @@ if(BUILD_TESTING)
     add_test(
         NAME geometry.meshing_snapshot
         COMMAND cceda_geometry_snapshot_tests
-                "D:/Projects/OpenCASCADE-8.0.0/install/data/step/screw.step")
+                "${CCEDA_TEST_STEP_FILE}")
     set_tests_properties(geometry.meshing_snapshot PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
 

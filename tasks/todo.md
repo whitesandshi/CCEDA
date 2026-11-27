@@ -288,9 +288,9 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 ## Next Work (Short-Term Achievable Backlog)
 
 ### 1. Build Ergonomics, `RelWithDebInfo` Debugging & Spec Sync
-- [ ] Add `RelWithDebInfo` configuration/preset alongside `Release` (`/MD` + `/Zi` + `/DEBUG` `.pdb` generation compatible with Release OCCT/Qt DLLs).
-- [ ] Support environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths.
-- [ ] Sync outdated clauses in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with implemented tests, Binary MSH 4.1 export, and persistence capabilities.
+- [x] Add `RelWithDebInfo` configuration/preset alongside `Release` (`/MD` + `/Zi` + `/DEBUG` `.pdb` generation compatible with Release OCCT/Qt DLLs).
+- [x] Support environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths.
+- [x] Sync outdated clauses in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with implemented tests, Binary MSH 4.1 export, and persistence capabilities.
 
 ### 2. `MeshModel` Memory Compaction & Hot-Path Performance
 - [ ] Intern `geometryId` strings in `domain::MeshModel` (`uint32_t` table indices instead of per-node/per-element `std::string` heap allocations).

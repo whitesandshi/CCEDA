@@ -7,6 +7,7 @@
 *.opendb
 *.log
 *.tmp
+CMakeUserPresets.json
 
 # Local STEP model fixtures (large, machine-specific)
 src/model/

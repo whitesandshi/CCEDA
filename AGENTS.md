@@ -31,10 +31,17 @@ are not on PATH:
     & "$cmakeBin\cmake.exe" --build --preset release
     & "$cmakeBin\ctest.exe" --preset release
 
+For source-level debugging with `.pdb` symbols (compatible with Release OCCT/Qt DLLs via MSVC `/MD`), use the `relwithdebinfo` presets:
+
+    & "$cmakeBin\cmake.exe" --build --preset relwithdebinfo
+    & "$cmakeBin\ctest.exe" --preset relwithdebinfo
+
+Local dependency paths default to the paths above and can be overridden via environment variables (`CCEDA_QT_ROOT`, `OpenCASCADE_DIR` / `CCEDA_OCCT_ROOT`, `CCEDA_GMSH_EXECUTABLE`, `CCEDA_TEST_STEP_FILE`) or an untracked `CMakeUserPresets.json`.
+
 Integration tests create job workspaces and temporary files. If a restricted
 sandbox prevents those writes, check the reported paths and permissions before
 attributing the failures to product code. A read-only `.git` also prevents
 commits; do not work around that restriction without authorization.
 
-The generated solution is build-vs2022/CCEDA.sln. Only Release | x64 is supported because the installed OCCT libraries are Release binaries.
+The generated solution is build-vs2022/CCEDA.sln. Both `Release | x64` and `RelWithDebInfo | x64` are supported (both link `/MD` Release CRT against the installed Release OCCT/Qt libraries); `Debug | x64` (`/MDd`) is not supported.
 

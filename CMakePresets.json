@@ -13,9 +13,7 @@
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build-vs2022",
       "cacheVariables": {
-        "CCEDA_QT_ROOT": "E:/Qt/6.8.3/msvc2022_64",
-        "OpenCASCADE_DIR": "D:/Projects/OpenCASCADE-8.0.0/install/cmake",
-        "CMAKE_CONFIGURATION_TYPES": "Release",
+        "CMAKE_CONFIGURATION_TYPES": "Release;RelWithDebInfo",
         "BUILD_TESTING": true
       }
     }
@@ -23,15 +21,32 @@
   "buildPresets": [
     {
       "name": "release",
+      "displayName": "Release (x64)",
       "configurePreset": "vs2022-x64",
       "configuration": "Release"
+    },
+    {
+      "name": "relwithdebinfo",
+      "displayName": "RelWithDebInfo (x64, PDB symbols)",
+      "configurePreset": "vs2022-x64",
+      "configuration": "RelWithDebInfo"
     }
   ],
   "testPresets": [
     {
       "name": "release",
+      "displayName": "Release Tests (x64)",
       "configurePreset": "vs2022-x64",
       "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "relwithdebinfo",
+      "displayName": "RelWithDebInfo Tests (x64)",
+      "configurePreset": "vs2022-x64",
+      "configuration": "RelWithDebInfo",
       "output": {
         "outputOnFailure": true
       }

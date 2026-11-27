@@ -32,7 +32,7 @@ The first release ends with a quality-checked current mesh and Gmsh `.msh` expor
 - NG-07: True local remeshing.
 - NG-08: Multiple saved mesh alternatives or old mesh versions.
 - NG-09: Autosave, crash recovery, installer, or automatic updates.
-- NG-10: Automated tests; first release uses a fixed manual acceptance suite.
+- NG-10 (Superseded): Earlier drafts deferred automated tests to a manual-only suite; the codebase now maintains an automated CTest suite (40 tests covering domain, geometry, meshing Worker, quality, persistence, ZIP interoperability, and Qt UI) alongside the manual desktop acceptance suite.
 
 ## 4. Primary Workflow
 
@@ -55,7 +55,7 @@ The first release ends with a quality-checked current mesh and Gmsh `.msh` expor
 
 - FR-PROJ-001: A project MUST contain exactly one original STEP source.
 - FR-PROJ-002: The project MUST embed the original STEP and a directly restorable XCAF geometry document.
-- FR-PROJ-003: The project MUST store one current mesh, current settings, reports, and geometry healing history.
+- FR-PROJ-003: The project MUST store one current mesh, current settings, reports, and geometry healing history (along with lightweight meshing task history, persisted quality coloring policy, and reachable undo/redo snapshots with graceful recovery if snapshots are damaged).
 - FR-PROJ-004: Successful remeshing MUST replace the old mesh; lightweight job summaries MAY remain.
 - FR-PROJ-005: A geometry revision change MUST mark the existing mesh stale and prevent misleading export.
 - FR-IMP-001: Import MUST retain assembly hierarchy, definitions, instances, names, colors, and transforms supported by the STEP/XCAF path.
@@ -106,7 +106,7 @@ The first release ends with a quality-checked current mesh and Gmsh `.msh` expor
 - FR-EXP-001: The first release exports only Gmsh `.msh`.
 - FR-EXP-002: Export MUST read the neutral mesh through an `IMeshExporter` boundary.
 - FR-EXP-003: Missing, stale, failed, or invalid meshes MUST NOT be exportable as current results.
-- FR-EXP-004: MSH version and ASCII/binary form belong to export settings; implementation defaults remain an open decision.
+- FR-EXP-004: MSH version and ASCII/binary form belong to explicit export settings (`4.1` with `physical-groups`, supporting both deterministic ASCII and little-endian Binary MSH 4.1 selectable in the workbench export dialog).
 
 ## 6. User Interface
 
@@ -127,7 +127,7 @@ The first release ends with a quality-checked current mesh and Gmsh `.msh` expor
 - AR-005: Gmsh MUST be encapsulated by a separate `MeshingWorker` process.
 - AR-006: Main and Worker MUST use a versioned control protocol and file-based bulk data exchange.
 - AR-007: First release uses statically registered adapters and does not promise a dynamic plugin ABI.
-- AR-008: Build with CMake and VS2022. Discover Qt under `E:\Qt` without embedding machine paths in source.
+- AR-008: Build with CMake and VS2022 (`Release` and `RelWithDebInfo` x64 configurations). Support local Qt, OCCT, and Gmsh discovery through defaults overridable via environment variables or `CMakeUserPresets.json` without embedding machine paths in application source.
 - AR-009: Windows is the supported first platform, while core and protocol designs must not prevent Linux later.
 
 ## 8. Performance and Reliability
@@ -143,11 +143,11 @@ The first release ends with a quality-checked current mesh and Gmsh `.msh` expor
 
 ## 9. Test and Delivery
 
-- TEST-001: First-release verification is manual and click-driven; no automated test framework is required.
+- TEST-001: Automated CTest verification (`ctest --preset release` and `ctest --preset relwithdebinfo`) covers domain contracts, OCCT geometry import/query/validation/healing, meshing Worker protocol/execution, neutral quality evaluation/coloring, `.cceda` persistence, MSH 4.1 ASCII/Binary export, and Qt UI panels; manual click-driven desktop acceptance (`05-manual-acceptance.md`) remains required for visual and large-model release sign-off.
 - TEST-002: The model suite MUST cover valid packages, non-solids, geometry defects, independent/conformal meshing, retries, and large meshes.
 - TEST-003: Every release candidate MUST complete `05-manual-acceptance.md` with recorded results.
-- DELIV-001: Deliver a CMake project and VS2022 solution; no installer is required.
-- DELIV-002: Build documentation MUST pin compatible Qt, OCCT, Gmsh, MSVC, and runtime configurations.
+- DELIV-001: Deliver a CMake project and VS2022 solution (`Release` and `RelWithDebInfo` x64); no installer is required.
+- DELIV-002: Build documentation MUST pin compatible Qt, OCCT, Gmsh, MSVC, and runtime configurations (`/MD` Release CRT for both `Release` and `RelWithDebInfo` with `.pdb` symbols).
 
 ## 10. Licensing
 
@@ -170,15 +170,17 @@ Official references: [Gmsh](https://gmsh.info/) and [OCCT](https://dev.opencasca
 7. Cancel, failure, Worker loss, and memory warnings do not corrupt the project.
 8. All manual acceptance cases have recorded outcomes.
 
-## 12. Decisions Required Before Coding
+## 12. Frozen Baseline Decisions And Remaining Release Items
 
-- Exact Qt 6/MSVC kit and CMake discovery path under `E:\Qt`.
-- Gmsh version, build, Worker launch configuration, and licensing path.
-- Default MSH version, ASCII/binary mode, and region-writing policy.
-- Initial OCCT validation and healing algorithm whitelist.
-- Exact metric formulas, default quality thresholds, and color direction.
-- Worker control transport: `QLocalSocket` or length-prefixed standard streams.
-- Neutral mesh block alignment, compression, and byte-order details.
-- Actual manual acceptance files, redistribution rights, and baseline machine.
+The baseline implementation decisions below are now frozen in the specification set and build configuration:
 
-These decisions do not change product scope, but they must be frozen before implementation defaults are written into UI or adapters.
+- **Qt 6 / MSVC kit**: Qt 6.8.3 (`msvc2022_64`) discovered via `CCEDA_QT_ROOT` (defaulting to `E:/Qt/6.8.3/msvc2022_64`, overridable via environment variable or `CMakeUserPresets.json`), built with Visual Studio 2022 x64 in `Release` or `RelWithDebInfo` (`/MD`).
+- **OCCT and Gmsh**: OCCT 8.0.0 (`OpenCASCADE_DIR` / `CCEDA_OCCT_ROOT`) and isolated `cceda_gmsh_worker` invoking the configured Gmsh executable (`CCEDA_GMSH_EXECUTABLE`, `4.15.x` baseline); GPL/LGPL obligations tracked in `THIRD_PARTY_NOTICES.md`.
+- **MSH export policy**: Explicit MSH `4.1` with `physical-groups` region policy, supporting both deterministic ASCII and little-endian Binary MSH 4.1 encodings without implicit domain defaults.
+- **OCCT validation and healing whitelist**: 11 read-only `GEO_*` check codes and isolated XCAF healing (`SafeAutomatic` vs `NeedsConfirmation`) with validity-regression rollback and monotonic-revision undo/redo (`03-geometry-service.md`).
+- **Mesh quality metrics and presets**: Versioned Triangle3 and Tetrahedron4 formulas, explicit threshold coloring, and approved `surface-balanced/1`, `surface-strict/1`, `volume-balanced/1`, and `volume-strict/1` presets (`07-mesh-quality.md`).
+- **Worker control transport**: Versioned newline-delimited JSON control messages over Worker standard streams plus SHA-256 verified file-based bulk artifacts (`04-meshing-protocol.md`).
+- **Neutral mesh binary format**: Versioned `meshbin` 0.1 little-endian layout with checksummed headers, block directory, and strict reader budgets (`06-neutral-mesh-binary.md`).
+
+Remaining release-gate item:
+- Actual manual acceptance model files, redistribution rights, and final baseline-machine sign-off (`05-manual-acceptance.md`).
