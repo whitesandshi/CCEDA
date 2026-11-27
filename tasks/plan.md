@@ -358,6 +358,55 @@ recomputes. The Controller now commits a quality-valid mesh through
 - [x] Wire validation gating into `MainWindowMeshing.cpp` and add `View -> Panels` dock visibility toggle actions in `MainWindow.cpp` (`UI-003`).
 - [x] Update `translations/cceda_zh_CN.ts`, specs, and run full Release x64 build and test suite.
 
+## Next Work: Short-Term Achievable Slices
+
+The following phases address immediate debugging ergonomics, million-element memory/CPU scaling, large-assembly CAD responsiveness, Gmsh Worker topology robustness, and solver-ready boundary associations without altering core architectural boundaries.
+
+### Phase 39: Build Ergonomics, `RelWithDebInfo` Debugging, And Spec Sync
+
+- [ ] Enable `RelWithDebInfo` alongside `Release` in `CMakeLists.txt` and `CMakePresets.json` (both link MSVC `/MD` Release CRT, preserving full binary compatibility with Release OCCT/Qt DLLs while emitting `.pdb` symbols for Visual Studio source-level debugging).
+- [ ] Allow environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths while keeping current defaults intact.
+- [ ] Synchronize outdated statements in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with the current codebase (automated CTest suite, Binary MSH 4.1 export, and persisted healing/coloring/task-history state).
+
+### Phase 40: `MeshModel` Memory Compaction And Quality/Validation Hot-Path Optimization
+
+- [ ] Replace per-node and per-element `std::string geometryId` fields in `domain::MeshModel` with compact interned string-table indices (`uint32_t` into a per-mesh `geometryIds` table) to eliminate millions of heap allocations on 3M–10M tetrahedron meshes; bump `meshbin` codec mapping cleanly while keeping domain dependency-free.
+- [ ] Eliminate per-element `std::unordered_set<MeshNodeId>` allocations inside `domain::validateMeshModel` (`src/domain/MeshModel.cpp`) in favor of inline 3/4-node comparisons and flat/dense ID indexing where applicable.
+- [ ] Reuse cached per-element metrics from `AcceptedMeshQuality` during viewport quality coloring (`OccMeshTriangulation` / `MainWindowMeshing`) instead of recomputing all triangle/tetrahedron metrics when thresholds or presets change.
+
+### Phase 41: Large-Assembly CAD Import, Lazy Model Tree, And Pairwise Validation Scaling
+
+- [ ] Remove redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`; derive validity from Part/Solid-level checks and single-pass topology indexing.
+- [ ] Replace eager `QStandardItemModel` population of all subshapes and recursive `model_->match(..., Qt::MatchRecursive)` lookups in `MainWindow.cpp` with a lazy-expanding `QAbstractItemModel` and an `O(1)` `GeometryId` lookup table.
+- [ ] Optimize `OccGeometryValidationService::checkSolidPairs` broad-phase and touching-interface checks so multi-hundred-solid BGA/package assemblies avoid serial `BRepAlgoAPI_Common` boolean bottlenecks on clean touching interfaces.
+
+### Phase 42: Gmsh SDK Worker Adapter, Exact Provenance, And True Independent-Solid Meshing
+
+- [ ] Build local Gmsh with `ENABLE_BUILD_LIB=ON` / `ENABLE_BUILD_SHARED=ON` and link the Gmsh C/C++ API strictly inside `cceda_gmsh_worker` (preserving process isolation and `domain` neutrality).
+- [ ] Replace CLI process spawning, multi-pass ASCII `.msh` text scanning, and fragile `1e-6 mm` AABB bounds-matching (`resolveGeometryMapMapping`) with direct OCCT/BREP import via Gmsh SDK `dimTag` provenance—resolving nested, concentric, or identical-AABB package Solids.
+- [ ] Execute `IndependentSolids` mode with true per-Solid fault isolation so a single defective Solid reports its exact `GeometryId` without aborting meshing of remaining valid Solids (`docs/spec/04-meshing-protocol.md` §10).
+
+### Phase 43: Face-Level Geometry Association And Surface Boundary Physical Groups
+
+- [ ] Retain stable source `Face` `GeometryId` associations on `Triangle3` boundary and conformal-interface elements across Worker generation, `MeshModel`, `meshbin`, and `.cceda` persistence.
+- [ ] Extend `GmshMsh41MeshExporter` and workbench inspection to emit deterministic 2D Surface Physical Groups mapped to source CAD Faces/interfaces for downstream solver boundary conditions.
+
+### Phase 44: Core Large-File Modularization
+
+- [ ] Split oversized implementation files (`GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, `ProjectPackage.cpp`) into focused internal modules (protocol framing, job state machine, artifact verification, archive resource codecs) with zero behavior regression across all CTest targets.
+
+## Future Expansion Considerations (Mid- to Long-Term)
+
+Capabilities below are intentionally deferred beyond the short-term engineering backlog and tracked as strategic extensions (see [`docs/roadmap.md`](../docs/roadmap.md)):
+
+- **Chip-Package Local Sizing & Hybrid Elements**: Per-Solid/per-Face local sizing controls (`MeshConstraint`), narrow-gap/proximity fields, user-authored named material/boundary groups, CSR variable-node element storage (`Prism6`, `Hex8`, `Quad4`, `Tet10`) for high-aspect-ratio (`1000:1`) thin package layers, and additional neutral exporters (`.vtu`, `.inp`, `.cdb`).
+- **Permissive-License Backend Option (`LIC-002`)**: Additional isolated Worker backend based on `Netgen` (LGPL v2.1) and `MMG` (LGPL v3) to enable closed-source redistribution without GPL obligations.
+- **In-House Native Meshing & Optimization Track (`cceda_native_worker`)**:
+  1. Evolve `learning/delaunay-2d` with Shewchuk adaptive exact predicates, half-edge/DCEL topology, and 2D Constrained Delaunay Triangulation (CDT) + planar polygon overlay.
+  2. Implement a native 3D tetrahedral mesh optimizer (energy/Laplacian smoothing + bistellar flips) behind the existing `Optimize Mesh` Worker contract and rollback gate.
+  3. Build a domain-specific **2.5D layered/extruded package mesher** (multi-layer 2D CDT imprint + vertical prism/tetrahedron extrusion) tailored to stacked dies, substrates, interposers, and PCBs.
+  4. Explore general 3D B-Rep surface meshing and 3D PLC constrained boundary recovery only as a long-horizon R&D track after the 2.5D mesher and 3D optimizer mature.
+
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |

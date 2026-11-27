@@ -65,7 +65,7 @@ The build deploys the required Qt and OCCT runtime files beside `build-vs2022\Re
 
 ## Product specifications
 
-The product contract is in [`docs/spec`](docs/spec/README.md), and architectural decisions are in [`docs/adr`](docs/adr). The original Win32 integration spike is preserved in [`prototype/win32`](prototype/win32).
+The product contract is in [`docs/spec`](docs/spec/README.md), architectural decisions are in [`docs/adr`](docs/adr), and the short-term engineering backlog plus mid/long-term expansion roadmap are in [`docs/roadmap.md`](docs/roadmap.md) (tracked in [`tasks/plan.md`](tasks/plan.md) and [`tasks/todo.md`](tasks/todo.md)). The original Win32 integration spike is preserved in [`prototype/win32`](prototype/win32).
 
 The first Gmsh Worker slice uses an explicitly bounded executable adapter because the installed Gmsh build has no linkable C++ SDK. Its process test covers protocol-major rejection, BREP/map hash and revision validation, real BREP volume meshing with the local Gmsh executable, ASCII MSH 4.1 inspection, and atomic publication of an experimental intermediate result.
 

@@ -282,3 +282,48 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Add deterministic little-endian Binary MSH 4.1 support to `GmshMsh41MeshExporter` (verified by Gmsh readback) and expose ASCII/Binary filter selection in `MainWindowMeshExport.cpp`.
 - [x] Add dependency-free `MeshingValidationGate.h` (`domain.meshing_validation_gate`), wire validation gating into `MainWindowMeshing.cpp`, and add `View -> Panels` dock visibility toggles in `MainWindow.cpp`.
 - [x] Update `translations/cceda_zh_CN.ts`, specifications, and verify full Release x64 build and all 39 tests.
+
+---
+
+## Next Work (Short-Term Achievable Backlog)
+
+### 1. Build Ergonomics, `RelWithDebInfo` Debugging & Spec Sync
+- [ ] Add `RelWithDebInfo` configuration/preset alongside `Release` (`/MD` + `/Zi` + `/DEBUG` `.pdb` generation compatible with Release OCCT/Qt DLLs).
+- [ ] Support environment-variable / `CMakeUserPresets.json` overrides for local Qt, OCCT, and Gmsh paths.
+- [ ] Sync outdated clauses in `docs/spec/00-prd.md` and `docs/spec/05-manual-acceptance.md` with implemented tests, Binary MSH 4.1 export, and persistence capabilities.
+
+### 2. `MeshModel` Memory Compaction & Hot-Path Performance
+- [ ] Intern `geometryId` strings in `domain::MeshModel` (`uint32_t` table indices instead of per-node/per-element `std::string` heap allocations).
+- [ ] Remove per-element `std::unordered_set<MeshNodeId>` allocations in `domain::validateMeshModel` (`src/domain/MeshModel.cpp`).
+- [ ] Reuse cached per-element quality metrics from `AcceptedMeshQuality` in `OccMeshTriangulation` when re-classifying quality color bands instead of re-running full `evaluateMeshQuality`.
+
+### 3. Large-Assembly CAD Import, Lazy Model Tree & Validation Scaling
+- [ ] Eliminate redundant per-subshape (`Face`/`Wire`/`Edge`/`Vertex`) `BRepCheck_Analyzer` and repeated `TopExp::MapShapes` calls in `OccXcafHelpers.cpp`.
+- [ ] Replace eager `QStandardItemModel` subshape creation and recursive `model_->match` in `MainWindow.cpp` with a lazy `QAbstractItemModel` + `O(1)` `GeometryId` index.
+- [ ] Accelerate `OccGeometryValidationService::checkSolidPairs` on dense touching Solid arrays before falling back to `BRepAlgoAPI_Common`.
+
+### 4. Gmsh SDK Worker Upgrade, Exact Entity Mapping & True Independent Meshing
+- [ ] Build local Gmsh with `ENABLE_BUILD_LIB=ON` and link the Gmsh C/C++ SDK strictly inside `cceda_gmsh_worker`.
+- [ ] Replace CLI invocation, multi-pass ASCII `.msh` scanning, and `1e-6 mm` AABB volume-bounds guessing with direct Gmsh SDK `dimTag` entity provenance (fixing nested/identical-AABB Solids).
+- [ ] Implement per-Solid fault isolation in `IndependentSolids` mode so individual Solid failures report exact `GeometryId` diagnostics without failing healthy Solids.
+
+### 5. Face-Level Association & Boundary Physical Groups
+- [ ] Preserve source `Face` `GeometryId` associations on `Triangle3` surface and interface elements across Worker output, `MeshModel`, `meshbin`, and `.cceda` packages.
+- [ ] Emit deterministic 2D Surface Physical Groups in `GmshMsh41MeshExporter` for downstream solver boundary-condition assignment.
+
+### 6. Core Large-File Modularization
+- [ ] Refactor `GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, and `ProjectPackage.cpp` into focused sub-modules while keeping all existing CTest suites green.
+
+---
+
+## Future Expansion Considerations (Mid- to Long-Term)
+
+See [`docs/roadmap.md`](../docs/roadmap.md) for architectural context and rationale.
+
+- **Chip-Package Advanced Preprocessing**: Local per-Solid/per-Face mesh sizing (`MeshConstraint`), proximity/curvature fields, persistent user-named material & boundary groups, CSR connectivity with `Prism6`/`Hex8`/`Quad4`/`Tet10` support for high-aspect-ratio thin layers, and additional solver exporters (`.vtu`, `.inp`, `.cdb`).
+- **Permissive-License Worker Backend (`LIC-002`)**: Optional `Netgen` (LGPL v2.1) + `MMG` (LGPL v3) Worker backend behind `04-meshing-protocol.md` for GPL-free commercial distribution.
+- **In-House Native Mesher & Optimizer Track (`cceda_native_worker`)**:
+  - Extend `learning/delaunay-2d` with Shewchuk exact geometric predicates, DCEL/half-edge structures, and 2D Constrained Delaunay Triangulation (CDT) + PSLG overlay.
+  - Build a native 3D tetrahedral mesh optimizer (smoothing + bistellar flips) integrated with the existing `Optimize Mesh` rollback pipeline.
+  - Build a specialized **2.5D layered/extruded package mesher** (2D multi-region CDT imprint + layer extrusion into `Prism6` / `Tetrahedron4`) for substrates, interposers, and stacked dies.
+  - Long-horizon R&D: general 3D B-Rep surface meshing and 3D PLC constrained boundary recovery.
