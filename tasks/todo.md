@@ -312,7 +312,7 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Emit deterministic 2D Surface Physical Groups in `GmshMsh41MeshExporter` for downstream solver boundary-condition assignment.
 
 ### 6. Core Large-File Modularization
-- [ ] Refactor `GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, and `ProjectPackage.cpp` into focused sub-modules while keeping all existing CTest suites green.
+- [x] Refactor `GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, and `ProjectPackage.cpp` into focused sub-modules while keeping all existing CTest suites green.
 
 ---
 

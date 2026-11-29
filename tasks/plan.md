@@ -393,7 +393,7 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 ### Phase 44: Core Large-File Modularization
 
-- [ ] Split oversized implementation files (`GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, `ProjectPackage.cpp`) into focused internal modules (protocol framing, job state machine, artifact verification, archive resource codecs) with zero behavior regression across all CTest targets.
+- [x] Split oversized implementation files (`GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, `ProjectPackage.cpp`) into focused internal modules (protocol framing, job state machine, artifact verification, archive resource codecs) with zero behavior regression across all CTest targets.
 
 ## Future Expansion Considerations (Mid- to Long-Term)
 

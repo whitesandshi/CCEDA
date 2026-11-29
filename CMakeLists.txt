@@ -228,8 +228,11 @@ add_library(cceda_application STATIC
     src/application/MeshExportJobController.h
     src/application/MeshExportTransaction.cpp
     src/application/MeshExportTransaction.h
+    src/application/MeshingArtifactVerifier.cpp
     src/application/MeshingJobController.cpp
     src/application/MeshingJobController.h
+    src/application/MeshingJobControllerInternal.h
+    src/application/MeshingOptimizationVerifier.cpp
     src/application/WorkerMeshArtifactValidator.cpp
     src/application/WorkerMeshArtifactValidator.h)
 target_include_directories(cceda_application PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -238,7 +241,11 @@ target_link_libraries(cceda_application
     PRIVATE Qt6::Concurrent cceda_meshing_worker_client
         cceda_meshing_protocol cceda_mesh_quality_json)
 
-add_library(cceda_project_package STATIC src/persistence/ProjectPackage.cpp)
+add_library(cceda_project_package STATIC
+    src/persistence/ProjectPackage.cpp
+    src/persistence/ProjectPackageCodecs.cpp
+    src/persistence/ProjectPackageInternal.h
+    src/persistence/ProjectPackageResources.cpp)
 target_link_libraries(cceda_project_package PUBLIC cceda_application cceda_project_settings
     PRIVATE cceda_project_zip cceda_project_quality)
 set_target_properties(cceda_project_package PROPERTIES FOLDER "Libraries")
@@ -277,7 +284,11 @@ target_link_libraries(cceda_visualization_occ
 set_property(TARGET cceda_visualization_occ PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 qt_add_executable(cceda_gmsh_worker
-    src/meshing/GmshExecutableWorker.cpp)
+    src/meshing/GmshExecutableWorker.cpp
+    src/meshing/GmshWorkerGenerationJob.cpp
+    src/meshing/GmshWorkerInternal.h
+    src/meshing/GmshWorkerOptimizationJob.cpp
+    src/meshing/GmshWorkerProtocol.cpp)
 target_include_directories(cceda_gmsh_worker PRIVATE
     "${CCEDA_GMSH_INCLUDE_DIR}")
 target_compile_definitions(cceda_gmsh_worker PRIVATE GMSH_DLL)
