@@ -334,6 +334,13 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Add `meshing::AbaqusInpMeshExporter` (ASCII `S3`/`C3D4` `.inp` deck with region/face/interface `*ELSET`s and `MeshNamedGroup` `*ELSET`/`*NSET` blocks; `meshing.abaqus_inp_mesh_exporter`).
 - [x] Wire `CompositeMeshExporter` into `src/ui/main.cpp`, expose MSH/VTU/INP filters in `MainWindowMeshExport.cpp`, update `translations/cceda_zh_CN.ts`, and verify full Release build and CTest suite.
 
+### 10. Native 3D Tetrahedral Mesh Optimizer (`cceda_mesh_optimizer` & `cceda_native_worker`)
+- [x] Add `MeshOptimizationBackend` (`Gmsh` / `Native`) to `src/domain/MeshOptimizationSettings.h` and verify in `domain.mesh_optimization_settings`.
+- [x] Implement dependency-free `src/mesh_optimizer/NativeTetrahedralOptimizer.h`/`.cpp` (boundary-pinned interior quality smoothing + 2-3/3-2 bistellar flips + conformal interface protection; `mesh.native_tetrahedral_optimizer`).
+- [x] Build Gmsh-free isolated `cceda_native_worker` (`src/meshing/NativeOptimizerWorker.cpp`) speaking protocol 0.1.
+- [x] Wire multi-backend optimization dispatch and verification in `GmshExecutableJobWorkspace`, `GmshWorkerClient`, `MeshingJobController`, and `MeshingOptimizationVerifier` (`application.meshing_job_controller`).
+- [x] Add optimizer backend & mode controls in `MeshingTaskPanel`, wire `MainWindowMeshing.cpp` and `src/ui/main.cpp`, update `translations/cceda_zh_CN.ts`, and verify full Release build & 50/50 CTest suite.
+
 ---
 
 ## Future Expansion Considerations (Mid- to Long-Term)

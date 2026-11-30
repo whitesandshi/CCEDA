@@ -192,6 +192,26 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   maximumMemoryMiB_->setKeyboardTracking(false);
   maximumMemoryLabel->setBuddy(maximumMemoryMiB_);
 
+  auto* optimizerLabel = new QLabel(tr("Optimizer:"), advancedSettingsPanel_);
+  optimizationBackend_ = new QComboBox(advancedSettingsPanel_);
+  optimizationBackend_->setObjectName("meshOptimizationBackend");
+  optimizationBackend_->setAccessibleName(tr("Mesh optimization backend"));
+  optimizationBackend_->addItem(tr("Native (Smooth + Flips)"),
+    static_cast<int>(domain::MeshOptimizationBackend::Native));
+  optimizationBackend_->addItem(tr("Gmsh (Relocate3D)"),
+    static_cast<int>(domain::MeshOptimizationBackend::Gmsh));
+  optimizerLabel->setBuddy(optimizationBackend_);
+
+  auto* optModeLabel = new QLabel(tr("Opt. mode:"), advancedSettingsPanel_);
+  optimizationMode_ = new QComboBox(advancedSettingsPanel_);
+  optimizationMode_->setObjectName("meshOptimizationMode");
+  optimizationMode_->setAccessibleName(tr("Mesh optimization mode"));
+  optimizationMode_->addItem(tr("Standard"),
+    static_cast<int>(domain::MeshOptimizationMode::Standard));
+  optimizationMode_->addItem(tr("Multi-pass"),
+    static_cast<int>(domain::MeshOptimizationMode::MultiPass));
+  optModeLabel->setBuddy(optimizationMode_);
+
   resetDefaultsButton_ = new QPushButton(
     style()->standardIcon(QStyle::SP_BrowserReload),
     tr("Reset Defaults"), advancedSettingsPanel_);
@@ -212,8 +232,12 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   advancedLayout->addWidget(maximumMinutes_, 2, 1);
   advancedLayout->addWidget(maximumMemoryLabel, 2, 2);
   advancedLayout->addWidget(maximumMemoryMiB_, 2, 3, 1, 2);
+  advancedLayout->addWidget(optimizerLabel, 3, 0);
+  advancedLayout->addWidget(optimizationBackend_, 3, 1);
+  advancedLayout->addWidget(optModeLabel, 3, 2);
+  advancedLayout->addWidget(optimizationMode_, 3, 3, 1, 2);
   advancedLayout->setColumnStretch(5, 1);
-  advancedLayout->addWidget(resetDefaultsButton_, 0, 6, 3, 1);
+  advancedLayout->addWidget(resetDefaultsButton_, 0, 6, 4, 1);
   advancedSettingsPanel_->setVisible(false);
   layout->addWidget(advancedSettingsPanel_);
 
@@ -408,6 +432,22 @@ domain::MeshGenerationMode MeshingTaskPanel::mode() const noexcept
     : domain::MeshGenerationMode::IndependentSolids;
 }
 
+domain::MeshOptimizationBackend MeshingTaskPanel::optimizationBackend() const noexcept
+{
+  const int value = optimizationBackend_->currentData().toInt();
+  return value == static_cast<int>(domain::MeshOptimizationBackend::Gmsh)
+    ? domain::MeshOptimizationBackend::Gmsh
+    : domain::MeshOptimizationBackend::Native;
+}
+
+domain::MeshOptimizationMode MeshingTaskPanel::optimizationMode() const noexcept
+{
+  const int value = optimizationMode_->currentData().toInt();
+  return value == static_cast<int>(domain::MeshOptimizationMode::MultiPass)
+    ? domain::MeshOptimizationMode::MultiPass
+    : domain::MeshOptimizationMode::Standard;
+}
+
 domain::MeshingResourceLimits MeshingTaskPanel::resourceLimits() const noexcept
 {
   return {
@@ -452,6 +492,16 @@ void MeshingTaskPanel::requestGeneration()
 void MeshingTaskPanel::resetDefaults()
 {
   applySettings(domain::MeshGenerationMode::IndependentSolids, {}, {}, {});
+  if (optimizationBackend_ != nullptr)
+  {
+    optimizationBackend_->setCurrentIndex(
+      optimizationBackend_->findData(static_cast<int>(domain::MeshOptimizationBackend::Native)));
+  }
+  if (optimizationMode_ != nullptr)
+  {
+    optimizationMode_->setCurrentIndex(
+      optimizationMode_->findData(static_cast<int>(domain::MeshOptimizationMode::Standard)));
+  }
   emit settingsChanged();
 }
 

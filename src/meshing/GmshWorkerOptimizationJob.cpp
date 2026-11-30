@@ -354,7 +354,9 @@ int runOptimizationJob(
     || !hasOnlyKeys(input, {"meshBinaryPath", "sha256"})
     || !hasOnlyKeys(output,
       {"meshPath", "meshBinaryPath", "qualityPath", "resultPath"})
-    || !hasOnlyKeys(optimizationJson, {"mode", "maximumThreads"})
+    || !hasOnlyKeys(optimizationJson, {"mode", "maximumThreads", "backend"})
+    || (optimizationJson.contains("backend")
+      && optimizationJson.value("backend").toString() != "gmsh")
     || !optMode || !optThreads
     || !hasOnlyKeys(resourceLimits,
       {"maximumElapsedMilliseconds", "maximumWorkingSetBytes"})
@@ -731,6 +733,7 @@ int runOptimizationJob(
     {"mode", optModeId},
     {"maximumThreads",
       static_cast<qint64>(effectiveOptimization.maximumThreads)},
+    {"backend", "gmsh"},
   };
   const QJsonObject effectiveResourceLimitsJson{
     {"maximumElapsedMilliseconds",

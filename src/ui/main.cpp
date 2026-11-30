@@ -41,6 +41,7 @@ cceda::application::MeshingRuntimeConfiguration meshingRuntimeConfiguration()
       QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath("CCEDA/jobs"),
       "cceda-ui-" + QCoreApplication::applicationVersion(),
       512ULL * 1024ULL * 1024ULL,
+      QDir(QCoreApplication::applicationDirPath()).filePath("cceda_native_worker.exe"),
   };
 }
 

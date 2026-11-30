@@ -138,9 +138,12 @@ std::optional<domain::MeshOptimizationRequest> parseOptimizationSettings(
   domain::MeshRevision targetMeshRevision,
   domain::GeometryRevision sourceGeometryRevision)
 {
-  if (object.size() != 2
+  const bool hasBackend = object.contains("backend");
+  const qsizetype expectedSize = hasBackend ? 3 : 2;
+  if (object.size() != expectedSize
     || !object.value("mode").isString()
-    || !object.value("maximumThreads").isDouble())
+    || !object.value("maximumThreads").isDouble()
+    || (hasBackend && !object.value("backend").isString()))
   {
     return std::nullopt;
   }
@@ -152,7 +155,18 @@ std::optional<domain::MeshOptimizationRequest> parseOptimizationSettings(
       : modeId == "multi-pass"
         ? std::optional(domain::MeshOptimizationMode::MultiPass)
         : std::nullopt;
-  if (!mode || threads < 0
+  std::optional<domain::MeshOptimizationBackend> backend =
+    domain::MeshOptimizationBackend::Gmsh;
+  if (hasBackend)
+  {
+    const QString backendId = object.value("backend").toString();
+    backend = backendId == "gmsh"
+      ? std::optional(domain::MeshOptimizationBackend::Gmsh)
+      : backendId == "native"
+        ? std::optional(domain::MeshOptimizationBackend::Native)
+        : std::nullopt;
+  }
+  if (!mode || !backend || threads < 0
     || threads > static_cast<qint64>(domain::MaximumMeshingThreads)
     || object.value("maximumThreads").toDouble() != static_cast<double>(threads))
   {
@@ -163,6 +177,7 @@ std::optional<domain::MeshOptimizationRequest> parseOptimizationSettings(
     sourceGeometryRevision,
     *mode,
     static_cast<std::uint32_t>(threads),
+    *backend,
   };
   return domain::isValidMeshOptimizationRequest(request)
     ? std::optional<domain::MeshOptimizationRequest>(request)
@@ -596,10 +611,13 @@ private:
     {
       const QJsonObject payload = message.value("payload").toObject();
       const QJsonObject capabilities = payload.value("capabilities").toObject();
+      const QString expectedBackend = request_.expectedBackendId.isEmpty()
+        ? QStringLiteral("gmsh")
+        : request_.expectedBackendId;
       if (type != "hello" || !message.value("jobId").toString().isEmpty()
         || payload.value("workerVersion").toString().isEmpty()
         || payload.value("buildId").toString().isEmpty()
-        || payload.value("backendId").toString() != "gmsh"
+        || payload.value("backendId").toString() != expectedBackend
         || payload.value("backendVersion").toString().isEmpty()
         || !contains(capabilities.value("dimensions").toArray(), 3)
         || !contains(capabilities.value("elementTypes").toArray(), "Triangle3")
@@ -609,7 +627,7 @@ private:
         || (request_.jobKind == GmshWorkerJobKind::Optimize
           && !capabilities.value("optimization").toBool(false)))
       {
-        fail(protocolFailure("The first Worker message must be a compatible Gmsh hello"));
+        fail(protocolFailure("The first Worker message must be a compatible hello"));
         return false;
       }
       helloReceived_ = true;

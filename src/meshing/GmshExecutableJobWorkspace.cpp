@@ -73,6 +73,13 @@ QString optimizationModeId(domain::MeshOptimizationMode mode)
     : QStringLiteral("standard");
 }
 
+QString optimizationBackendId(domain::MeshOptimizationBackend backend)
+{
+  return backend == domain::MeshOptimizationBackend::Native
+    ? QStringLiteral("native")
+    : QStringLiteral("gmsh");
+}
+
 bool isEmptyDirectory(const QString& path)
 {
   const QDir directory(path);
@@ -450,6 +457,7 @@ GmshJobWorkspaceResult prepareGmshOptimizeJobWorkspace(
       {"mode", optimizationModeId(request.optimization.mode)},
       {"maximumThreads",
         static_cast<qint64>(request.optimization.maximumThreads)},
+      {"backend", optimizationBackendId(request.optimization.backend)},
     }},
     {"resourceLimits", QJsonObject{
       {"maximumElapsedMilliseconds",

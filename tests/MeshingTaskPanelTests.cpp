@@ -52,6 +52,8 @@ int main(int argc, char* argv[])
   auto* threads = panel.findChild<QSpinBox*>("maximumMeshingThreads");
   auto* maximumMinutes = panel.findChild<QSpinBox*>("maximumMeshingMinutes");
   auto* maximumMemory = panel.findChild<QSpinBox*>("maximumMeshingMemoryMiB");
+  auto* optBackend = panel.findChild<QComboBox*>("meshOptimizationBackend");
+  auto* optMode = panel.findChild<QComboBox*>("meshOptimizationMode");
   auto* reset = panel.findChild<QPushButton*>("resetMeshingDefaults");
   auto* status = panel.findChild<QLabel*>("meshingStatus");
   auto* summary = panel.findChild<QLabel*>("meshingSummary");
@@ -59,12 +61,12 @@ int main(int argc, char* argv[])
   expect(generate && optimizeMesh && cancel && minimum && maximum && mode && progress && status && summary
       && advanced && curvature && algorithm && optimize && automaticRetry
       && maximumAttempts && threads && maximumMinutes
-      && maximumMemory && reset,
+      && maximumMemory && optBackend && optMode && reset,
          "the meshing panel exposes its accessible task controls");
   if (!generate || !optimizeMesh || !cancel || !minimum || !maximum || !mode || !progress || !status || !summary
       || !advanced || !curvature || !algorithm || !optimize || !automaticRetry
       || !maximumAttempts || !threads || !maximumMinutes
-      || !maximumMemory || !reset)
+      || !maximumMemory || !optBackend || !optMode || !reset)
   {
     return EXIT_FAILURE;
   }
@@ -125,7 +127,20 @@ int main(int argc, char* argv[])
       && configuredLimits.maximumWorkingSetBytes
         == 4096ULL * 1024ULL * 1024ULL,
     "the panel converts resource limits to the domain contract");
+  expect(panel.optimizationBackend() == cceda::domain::MeshOptimizationBackend::Native
+      && panel.optimizationMode() == cceda::domain::MeshOptimizationMode::Standard,
+    "optimizer controls default to Native backend and Standard mode");
+  optBackend->setCurrentIndex(
+    optBackend->findData(static_cast<int>(cceda::domain::MeshOptimizationBackend::Gmsh)));
+  optMode->setCurrentIndex(
+    optMode->findData(static_cast<int>(cceda::domain::MeshOptimizationMode::MultiPass)));
+  expect(panel.optimizationBackend() == cceda::domain::MeshOptimizationBackend::Gmsh
+      && panel.optimizationMode() == cceda::domain::MeshOptimizationMode::MultiPass,
+    "optimizer controls expose Gmsh backend and MultiPass mode selection");
   reset->click();
+  expect(panel.optimizationBackend() == cceda::domain::MeshOptimizationBackend::Native
+      && panel.optimizationMode() == cceda::domain::MeshOptimizationMode::Standard,
+    "reset restores optimizer backend and mode defaults");
   const auto defaults = panel.settings();
   expect(defaults.minimumSizeMm == 0.0 && defaults.maximumSizeMm == 0.0
       && defaults.curvatureElementsPerCircle == 0

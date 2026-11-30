@@ -12,7 +12,10 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -117,8 +120,12 @@ bool optimizationSettingsMatch(
   const QJsonObject& object,
   const domain::MeshOptimizationRequest& expected)
 {
-  if (!hasOnlyKeys(object, {"mode", "maximumThreads"}) || object.size() != 2
-    || !object.value("mode").isString())
+  const bool hasBackend = object.contains("backend");
+  const qsizetype expectedSize = hasBackend ? 3 : 2;
+  if (!hasOnlyKeys(object, {"mode", "maximumThreads", "backend"})
+    || object.size() != expectedSize
+    || !object.value("mode").isString()
+    || (hasBackend && !object.value("backend").isString()))
   {
     return false;
   }
@@ -127,10 +134,18 @@ bool optimizationSettingsMatch(
     expected.mode == domain::MeshOptimizationMode::MultiPass
       ? QStringLiteral("multi-pass")
       : QStringLiteral("standard");
+  const QString expectedBackend =
+    expected.backend == domain::MeshOptimizationBackend::Native
+      ? QStringLiteral("native")
+      : QStringLiteral("gmsh");
+  const QString reportedBackend = hasBackend
+    ? object.value("backend").toString()
+    : QStringLiteral("gmsh");
   return threads >= 0
     && object.value("maximumThreads").toDouble() == static_cast<double>(threads)
     && static_cast<std::uint64_t>(threads) == expected.maximumThreads
-    && object.value("mode").toString() == expectedMode;
+    && object.value("mode").toString() == expectedMode
+    && reportedBackend == expectedBackend;
 }
 }
 
@@ -279,6 +294,14 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
   const QJsonObject effectiveResourceLimits =
     root.value("effectiveResourceLimits").toObject();
   const QJsonObject statistics = root.value("statistics").toObject();
+  const QString expectedBackendId =
+    optRequest.backend == domain::MeshOptimizationBackend::Native
+      ? QStringLiteral("native")
+      : QStringLiteral("gmsh");
+  const QString expectedFormatId =
+    optRequest.backend == domain::MeshOptimizationBackend::Native
+      ? QStringLiteral("native-neutral-meshbin")
+      : QStringLiteral("gmsh-sdk-neutral-meshbin");
   if (!hasOnlyKeys(root, {
       "experimental", "jobKind", "format", "jobId", "sourceGeometryRevision",
       "targetMeshRevision", "backendId", "backendVersion",
@@ -288,15 +311,16 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
     || !hasOnlyKeys(counts,
       {"nodes", "elements", "triangles", "tetrahedra"})
     || root.value("jobKind").toString() != "optimize"
-    || root.value("format").toString() != "gmsh-sdk-neutral-meshbin"
+    || root.value("format").toString() != expectedFormatId
     || root.value("jobId").toString() != active.jobId()
     || root.value("sourceGeometryRevision").toInteger(-1)
       != static_cast<qint64>(active.sourceGeometryRevision)
     || root.value("targetMeshRevision").toInteger(-1)
       != static_cast<qint64>(optRequest.targetMeshRevision)
-    || root.value("backendId").toString() != "gmsh"
+    || root.value("backendId").toString() != expectedBackendId
     || worker.effectiveOptimization->mode != optRequest.mode
     || worker.effectiveOptimization->maximumThreads != optRequest.maximumThreads
+    || worker.effectiveOptimization->backend != optRequest.backend
     || !optimizationSettingsMatch(effectiveOptJson, optRequest)
     || !sameResourceLimits(
       worker.effectiveResourceLimits, active.attemptResourceLimits)
@@ -423,23 +447,121 @@ ArtifactValidation validateOptimizationArtifacts(const ActiveJob& active)
         "Optimized neutral mesh region mappings changed unexpectedly");
     }
   }
-  if (optimizedMesh.elements.size() != active.preOptimizationMesh->elements.size())
+  if (optRequest.backend == domain::MeshOptimizationBackend::Native)
   {
-    return invalidArtifact(
-      "Optimized neutral mesh element count changed unexpectedly");
-  }
-  for (std::size_t idx = 0; idx < optimizedMesh.elements.size(); ++idx)
-  {
-    const auto& afterElem = optimizedMesh.elements[idx];
-    const auto& beforeElem = active.preOptimizationMesh->elements[idx];
-    if (afterElem.id != beforeElem.id
-      || afterElem.type != beforeElem.type
-      || afterElem.regionId != beforeElem.regionId
-      || optimizedMesh.elementGeometryId(afterElem)
-        != active.preOptimizationMesh->elementGeometryId(beforeElem))
+    // Native optimization allows interior 2-3 / 3-2 tetrahedral bistellar flips while
+    // strictly preserving all surface/interface Triangle3 elements, boundary node
+    // coordinates, regions, and per-region Solid geometry associations.
+    std::vector<const domain::MeshElement*> beforeTriangles;
+    std::unordered_map<domain::MeshRegionId, std::string> expectedRegionSolidId;
+    std::unordered_set<domain::MeshNodeId> boundaryNodeIds;
+    for (const auto& elem : active.preOptimizationMesh->elements)
+    {
+      if (elem.type == domain::MeshElementType::Triangle3)
+      {
+        beforeTriangles.push_back(&elem);
+        boundaryNodeIds.insert(elem.nodeIds[0]);
+        boundaryNodeIds.insert(elem.nodeIds[1]);
+        boundaryNodeIds.insert(elem.nodeIds[2]);
+      }
+      else if (elem.type == domain::MeshElementType::Tetrahedron4)
+      {
+        expectedRegionSolidId.try_emplace(
+          elem.regionId,
+          std::string(active.preOptimizationMesh->elementGeometryId(elem)));
+      }
+    }
+
+    std::vector<const domain::MeshElement*> afterTriangles;
+    std::unordered_set<domain::MeshRegionId> afterTetRegions;
+    for (const auto& elem : optimizedMesh.elements)
+    {
+      if (elem.type == domain::MeshElementType::Triangle3)
+      {
+        afterTriangles.push_back(&elem);
+      }
+      else if (elem.type == domain::MeshElementType::Tetrahedron4)
+      {
+        const auto regIt = expectedRegionSolidId.find(elem.regionId);
+        if (regIt == expectedRegionSolidId.end()
+          || optimizedMesh.elementGeometryId(elem) != regIt->second)
+        {
+          return invalidArtifact(
+            "Native optimized tetrahedron region or Solid geometry association changed unexpectedly");
+        }
+        afterTetRegions.insert(elem.regionId);
+      }
+    }
+    if (afterTriangles.size() != beforeTriangles.size()
+      || afterTetRegions.size() != expectedRegionSolidId.size())
     {
       return invalidArtifact(
-        "Optimized neutral mesh element geometry or region associations changed unexpectedly");
+        "Native optimized mesh altered surface triangle count or emptied a volume region");
+    }
+    for (std::size_t idx = 0; idx < beforeTriangles.size(); ++idx)
+    {
+      const auto* beforeTri = beforeTriangles[idx];
+      const auto* afterTri = afterTriangles[idx];
+      if (afterTri->id != beforeTri->id
+        || afterTri->nodeIds != beforeTri->nodeIds
+        || afterTri->regionId != beforeTri->regionId
+        || optimizedMesh.elementGeometryId(*afterTri)
+          != active.preOptimizationMesh->elementGeometryId(*beforeTri))
+      {
+        return invalidArtifact(
+          "Native optimized mesh altered a preserved boundary or interface triangle");
+      }
+    }
+    std::unordered_map<domain::MeshNodeId, std::array<double, 3>> beforeBoundaryCoords;
+    beforeBoundaryCoords.reserve(boundaryNodeIds.size());
+    for (const auto& node : active.preOptimizationMesh->nodes)
+    {
+      if (boundaryNodeIds.count(node.id) > 0)
+      {
+        beforeBoundaryCoords.emplace(node.id, std::array<double, 3>{node.x, node.y, node.z});
+      }
+    }
+    std::size_t matchedBoundaryNodes = 0;
+    for (const auto& node : optimizedMesh.nodes)
+    {
+      const auto found = beforeBoundaryCoords.find(node.id);
+      if (found != beforeBoundaryCoords.end())
+      {
+        if (node.x != found->second[0] || node.y != found->second[1]
+          || node.z != found->second[2])
+        {
+          return invalidArtifact(
+            "Native optimized mesh moved a pinned boundary or interface node");
+        }
+        ++matchedBoundaryNodes;
+      }
+    }
+    if (matchedBoundaryNodes != beforeBoundaryCoords.size())
+    {
+      return invalidArtifact(
+        "Native optimized mesh lost a boundary or interface node");
+    }
+  }
+  else
+  {
+    if (optimizedMesh.elements.size() != active.preOptimizationMesh->elements.size())
+    {
+      return invalidArtifact(
+        "Optimized neutral mesh element count changed unexpectedly");
+    }
+    for (std::size_t idx = 0; idx < optimizedMesh.elements.size(); ++idx)
+    {
+      const auto& afterElem = optimizedMesh.elements[idx];
+      const auto& beforeElem = active.preOptimizationMesh->elements[idx];
+      if (afterElem.id != beforeElem.id
+        || afterElem.type != beforeElem.type
+        || afterElem.regionId != beforeElem.regionId
+        || optimizedMesh.elementGeometryId(afterElem)
+          != active.preOptimizationMesh->elementGeometryId(beforeElem))
+      {
+        return invalidArtifact(
+          "Optimized neutral mesh element geometry or region associations changed unexpectedly");
+      }
     }
   }
 

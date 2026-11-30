@@ -155,7 +155,8 @@ bool waitUntil(const std::function<bool()>& predicate, int timeoutMs = 30000)
 MeshingRuntimeConfiguration configuration(
   const QString& worker,
   const QString& backend,
-  const QString& jobsRoot)
+  const QString& jobsRoot,
+  const QString& nativeWorker = {})
 {
   return {
     worker,
@@ -163,6 +164,7 @@ MeshingRuntimeConfiguration configuration(
     jobsRoot,
     "controller-tests",
     32ULL * 1024ULL * 1024ULL,
+    nativeWorker,
   };
 }
 
@@ -1129,6 +1131,194 @@ bool optimizationRejectsMissingOrStaleMesh(
       && staleRejection->kind == MeshingJobFailureKind::InvalidRequest,
     "optimization on a stale mesh should be rejected");
 }
+
+cceda::domain::MeshModel makeFlippableFlatBipyramidMesh(
+  cceda::domain::GeometryRevision geometryRevision)
+{
+  using namespace cceda::domain;
+  MeshModel mesh;
+  mesh.meshRevision = 0;
+  mesh.sourceGeometryRevision = geometryRevision;
+  mesh.creationTimeUtc = "2026-11-30T00:00:00Z";
+  mesh.backendId = "gmsh";
+  mesh.backendVersion = "4.15";
+  mesh.conformity = MeshConformity::NonConformal;
+  const auto solid1 = mesh.internGeometryId("solid-1");
+  const auto face1 = mesh.internGeometryId("face-1");
+  constexpr double Pi = 3.14159265358979323846;
+  const double r = 2.0;
+  const double h = 0.25;
+  mesh.nodes = {
+    {1, r, 0.0, 0.0, face1},
+    {2, r * std::cos(2.0 * Pi / 3.0), r * std::sin(2.0 * Pi / 3.0), 0.0, face1},
+    {3, r * std::cos(4.0 * Pi / 3.0), r * std::sin(4.0 * Pi / 3.0), 0.0, face1},
+    {4, 0.0, 0.0, h, face1},
+    {5, 0.0, 0.0, -h, face1},
+  };
+  mesh.elements = {
+    {1, MeshElementType::Triangle3, face1, {1, 2, 4, 0}, 1},
+    {2, MeshElementType::Triangle3, face1, {2, 3, 4, 0}, 1},
+    {3, MeshElementType::Triangle3, face1, {3, 1, 4, 0}, 1},
+    {4, MeshElementType::Triangle3, face1, {2, 1, 5, 0}, 1},
+    {5, MeshElementType::Triangle3, face1, {3, 2, 5, 0}, 1},
+    {6, MeshElementType::Triangle3, face1, {1, 3, 5, 0}, 1},
+    {7, MeshElementType::Tetrahedron4, solid1, {1, 2, 3, 4}, 1},
+    {8, MeshElementType::Tetrahedron4, solid1, {2, 1, 3, 5}, 1},
+  };
+  mesh.regions = {{1, {"solid-1"}}};
+  return mesh;
+}
+
+bool nativeOptimizationCommitsSmoothedAndFlippedMesh(
+  const QString& worker,
+  const QString& backend,
+  const QString& nativeWorker)
+{
+  if (!require(!nativeWorker.isEmpty(),
+      "native worker path must be configured for native optimization test"))
+  {
+    return false;
+  }
+
+  // Case A: Interior smoothing through isolated cceda_native_worker
+  {
+    QTemporaryDir jobs;
+    cceda::domain::ProjectState project;
+    project.commitImportedGeometry();
+    if (!require(project.commitMesh(
+        makeOptimizableTetrahedralMesh(project.geometryRevision(), 0.01)),
+      "native smoothing fixture should seed a skewed mesh"))
+    {
+      return false;
+    }
+    const auto initialRev = project.meshRevision();
+    MeshingJobController controller(
+      project, configuration(worker, backend, jobs.path(), nativeWorker));
+
+    std::optional<MeshOptimizationJobResult> result;
+    std::optional<MeshingJobFailure> failure;
+    QObject::connect(&controller, &MeshingJobController::optimizationCompleted,
+      &controller, [&](const MeshOptimizationJobResult& value) { result = value; });
+    QObject::connect(&controller, &MeshingJobController::failed,
+      &controller, [&](const MeshingJobFailure& value) { failure = value; });
+
+    const MeshOptimizationJobSubmission submission{
+      "native-opt-smooth-job",
+      {
+        initialRev,
+        project.geometryRevision(),
+        cceda::domain::MeshOptimizationMode::MultiPass,
+        0,
+        cceda::domain::MeshOptimizationBackend::Native,
+      },
+      {},
+    };
+    const auto rejection = controller.optimize(submission);
+    if (!require(!rejection.has_value(), "native smoothing request should be accepted")
+      || !require(waitUntil([&] { return result.has_value() || failure.has_value(); }),
+        "native smoothing job should finish")
+      || !require(!failure.has_value(), "native smoothing job should not fail")
+      || !require(result.has_value(), "native smoothing job should emit completion"))
+    {
+      if (failure)
+      {
+        std::cerr << failure->code.toStdString() << ": "
+                  << failure->detail.toStdString() << '\n';
+      }
+      return false;
+    }
+
+    const auto* beforeJac = cceda::domain::findOptimizationNumericSummary(
+      result->optimization.originalQuality,
+      cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+    const auto* afterJac = cceda::domain::findOptimizationNumericSummary(
+      result->optimization.optimizedQuality,
+      cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+    if (!require(!result->optimization.rolledBack,
+          "native smoothing should commit without rollback")
+      || !require(project.meshRevision() == initialRev + 1,
+          "native smoothing should advance mesh revision")
+      || !require(project.currentMesh() != nullptr
+          && project.currentMesh()->backendId == "native",
+          "committed mesh should record native backend trace")
+      || !require(beforeJac && afterJac && beforeJac->minimum && afterJac->minimum
+          && *afterJac->minimum > *beforeJac->minimum,
+          "native smoothing should improve minimum scaled Jacobian"))
+    {
+      return false;
+    }
+  }
+
+  // Case B: 2-3 bistellar flip through isolated cceda_native_worker (2 tets -> 3 tets)
+  {
+    QTemporaryDir jobs;
+    cceda::domain::ProjectState project;
+    project.commitImportedGeometry();
+    if (!require(project.commitMesh(
+        makeFlippableFlatBipyramidMesh(project.geometryRevision())),
+      "native flip fixture should seed a flat 2-tet bipyramid"))
+    {
+      return false;
+    }
+    const auto initialRev = project.meshRevision();
+    MeshingJobController controller(
+      project, configuration(worker, backend, jobs.path(), nativeWorker));
+
+    std::optional<MeshOptimizationJobResult> result;
+    std::optional<MeshingJobFailure> failure;
+    QObject::connect(&controller, &MeshingJobController::optimizationCompleted,
+      &controller, [&](const MeshOptimizationJobResult& value) { result = value; });
+    QObject::connect(&controller, &MeshingJobController::failed,
+      &controller, [&](const MeshingJobFailure& value) { failure = value; });
+
+    const MeshOptimizationJobSubmission submission{
+      "native-opt-flip-job",
+      {
+        initialRev,
+        project.geometryRevision(),
+        cceda::domain::MeshOptimizationMode::Standard,
+        0,
+        cceda::domain::MeshOptimizationBackend::Native,
+      },
+      {},
+    };
+    const auto rejection = controller.optimize(submission);
+    if (!require(!rejection.has_value(), "native flip request should be accepted")
+      || !require(waitUntil([&] { return result.has_value() || failure.has_value(); }),
+        "native flip job should finish")
+      || !require(!failure.has_value(), "native flip job should not fail")
+      || !require(result.has_value(), "native flip job should emit completion"))
+    {
+      if (failure)
+      {
+        std::cerr << failure->code.toStdString() << ": "
+                  << failure->detail.toStdString() << '\n';
+      }
+      return false;
+    }
+
+    const auto* beforeJac = cceda::domain::findOptimizationNumericSummary(
+      result->optimization.originalQuality,
+      cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+    const auto* afterJac = cceda::domain::findOptimizationNumericSummary(
+      result->optimization.optimizedQuality,
+      cceda::domain::MeshOptimizationMetric::TetrahedronScaledJacobian);
+    if (!require(!result->optimization.rolledBack,
+          "native 2-3 flip should commit without rollback")
+      || !require(result->triangleCount == 6 && result->tetrahedronCount == 3,
+          "native 2-3 flip should preserve 6 boundary triangles and produce 3 tetrahedra")
+      || !require(beforeJac && afterJac && beforeJac->minimum && afterJac->minimum
+          && *afterJac->minimum > *beforeJac->minimum,
+          "native 2-3 flip should improve minimum scaled Jacobian")
+      || !require(cceda::domain::isValidMeshOptimizationResult(result->optimization),
+          "native 2-3 flip result should pass domain contract validation"))
+    {
+      return false;
+    }
+  }
+
+  return true;
+}
 }
 
 int runMockControllerWorker(const QString& workspace)
@@ -1581,15 +1771,18 @@ int main(int argc, char* argv[])
   {
     return runMockControllerWorker(QString::fromLocal8Bit(argv[2]));
   }
-  if (argc != 4)
+  if (argc != 4 && argc != 5)
   {
-    std::cerr << "Usage: MeshingJobControllerTests <worker> <gmsh> <step>\n";
+    std::cerr << "Usage: MeshingJobControllerTests <worker> <gmsh> <step> [native-worker]\n";
     return EXIT_FAILURE;
   }
 
   const QString worker = QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteFilePath();
   const QString backend = QFileInfo(QString::fromLocal8Bit(argv[2])).absoluteFilePath();
   const QString step = QFileInfo(QString::fromLocal8Bit(argv[3])).absoluteFilePath();
+  const QString nativeWorker = argc == 5
+    ? QFileInfo(QString::fromLocal8Bit(argv[4])).absoluteFilePath()
+    : QString{};
   const auto repository =
     std::make_shared<cceda::geometry::OccGeometryRepository>();
   cceda::geometry::OccGeometryService geometryService(repository);
@@ -1679,6 +1872,7 @@ int main(int argc, char* argv[])
     && preparationCanBeCancelledBeforeWorkerLaunch(worker, backend, snapshot)
     && invalidSubmissionIsRejectedBeforeWorkStarts(worker, backend, snapshot)
     && optimizationCommitsImprovedMesh(worker, backend)
+    && nativeOptimizationCommitsSmoothedAndFlippedMesh(worker, backend, nativeWorker)
     && optimizationRollsBackWhenInvalidOrWorse(worker, "invert", "opt-rollback-invert")
     && optimizationRollsBackWhenInvalidOrWorse(worker, "degrade", "opt-rollback-degrade")
     && optimizationRejectsMissingOrStaleMesh(worker, backend);

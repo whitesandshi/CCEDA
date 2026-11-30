@@ -170,8 +170,9 @@ void MainWindow::startMeshOptimization()
       {
           projectState_.meshRevision(),
           projectState_.geometryRevision(),
-          domain::MeshOptimizationMode::Standard,
+          meshingPanel_->optimizationMode(),
           meshingPanel_->settings().maximumThreads,
+          meshingPanel_->optimizationBackend(),
       },
       meshingPanel_->resourceLimits(),
   };

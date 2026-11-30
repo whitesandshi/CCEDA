@@ -325,6 +325,9 @@ Quality is a neutral-mesh capability, not a Gmsh setting. A shared `cceda-mesh-q
 - Preserve regions and geometry associations.
 - Roll back on negative volume, lost association, invalidity, or material quality regression.
 - No manual node editing or local remeshing command in first release.
+- Supported isolated optimization backends:
+  - `gmsh` (`cceda_gmsh_worker`, `format: "gmsh-sdk-neutral-meshbin"`): executes Gmsh SDK `Relocate3D` on interior volume nodes while keeping surface/interface nodes fixed and element connectivity unchanged.
+  - `native` (`cceda_native_worker`, `format: "native-neutral-meshbin"`, zero Gmsh/OCCT dependency): executes the dependency-free `cceda_mesh_optimizer` library combining boundary-pinned interior quality-driven smoothing (Scaled Jacobian + minimum dihedral angle + aspect ratio objective) with interior 2-3 and 3-2 bistellar flips strictly within each `(regionId, geometryId)` volume while preserving all boundary/interface `Triangle3` elements, pinned boundary node coordinates, regions, and Solid associations.
 
 ## 17. Error Contract
 

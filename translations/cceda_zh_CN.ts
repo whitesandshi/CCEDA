@@ -1901,6 +1901,38 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <translation>HXT</translation>
     </message>
     <message>
+        <source>Optimizer:</source>
+        <translation>优化器：</translation>
+    </message>
+    <message>
+        <source>Mesh optimization backend</source>
+        <translation>网格优化后端</translation>
+    </message>
+    <message>
+        <source>Native (Smooth + Flips)</source>
+        <translation>原生（光顺 + 翻转）</translation>
+    </message>
+    <message>
+        <source>Gmsh (Relocate3D)</source>
+        <translation>Gmsh（Relocate3D）</translation>
+    </message>
+    <message>
+        <source>Opt. mode:</source>
+        <translation>优化模式：</translation>
+    </message>
+    <message>
+        <source>Mesh optimization mode</source>
+        <translation>网格优化模式</translation>
+    </message>
+    <message>
+        <source>Standard</source>
+        <translation>标准</translation>
+    </message>
+    <message>
+        <source>Multi-pass</source>
+        <translation>多轮次</translation>
+    </message>
+    <message>
         <location filename="../src/ui/MeshingTaskPanel.cpp" line="147"/>
         <source>Automatic retry</source>
         <translation>自动重试</translation>

@@ -19,11 +19,24 @@ enum class MeshOptimizationMode : std::uint8_t
   MultiPass = 2,
 };
 
+enum class MeshOptimizationBackend : std::uint8_t
+{
+  Gmsh = 1,
+  Native = 2,
+};
+
 [[nodiscard]] inline bool isValidMeshOptimizationMode(
   MeshOptimizationMode mode) noexcept
 {
   return mode == MeshOptimizationMode::Standard
     || mode == MeshOptimizationMode::MultiPass;
+}
+
+[[nodiscard]] inline bool isValidMeshOptimizationBackend(
+  MeshOptimizationBackend backend) noexcept
+{
+  return backend == MeshOptimizationBackend::Gmsh
+    || backend == MeshOptimizationBackend::Native;
 }
 
 struct MeshOptimizationRequest
@@ -32,6 +45,7 @@ struct MeshOptimizationRequest
   GeometryRevision sourceGeometryRevision = 0;
   MeshOptimizationMode mode = MeshOptimizationMode::Standard;
   std::uint32_t maximumThreads = 0;
+  MeshOptimizationBackend backend = MeshOptimizationBackend::Gmsh;
 };
 
 [[nodiscard]] inline bool isValidMeshOptimizationRequest(
@@ -40,7 +54,8 @@ struct MeshOptimizationRequest
   return request.targetMeshRevision > 0
     && request.sourceGeometryRevision > 0
     && isValidMeshOptimizationMode(request.mode)
-    && request.maximumThreads <= MaximumMeshingThreads;
+    && request.maximumThreads <= MaximumMeshingThreads
+    && isValidMeshOptimizationBackend(request.backend);
 }
 
 enum class MeshOptimizationMetric : std::uint8_t

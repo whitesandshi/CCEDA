@@ -128,6 +128,13 @@ target_include_directories(cceda_mesh_quality
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_mesh_quality PUBLIC cceda_domain)
 
+add_library(cceda_mesh_optimizer STATIC
+    src/mesh_optimizer/NativeTetrahedralOptimizer.cpp
+    src/mesh_optimizer/NativeTetrahedralOptimizer.h)
+target_include_directories(cceda_mesh_optimizer
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cceda_mesh_optimizer PUBLIC cceda_domain)
+
 add_library(cceda_project_settings STATIC
     src/persistence/MeshConstraintsJson.cpp
     src/persistence/MeshConstraintsJson.h
@@ -341,6 +348,23 @@ add_custom_command(TARGET cceda_gmsh_worker POST_BUILD
             "$<TARGET_FILE_DIR:cceda_gmsh_worker>"
     COMMENT "Copying Gmsh SDK runtime DLL for isolated worker")
 
+qt_add_executable(cceda_native_worker
+    src/meshing/NativeOptimizerWorker.cpp
+    src/meshing/GmshWorkerProtocol.cpp
+    src/meshing/GmshWorkerInternal.h)
+target_link_libraries(cceda_native_worker PRIVATE
+    Qt6::Core
+    cceda_mesh_codec
+    cceda_mesh_quality_json
+    cceda_mesh_optimizer
+    cceda_meshing_protocol)
+if(WIN32)
+    target_link_libraries(cceda_native_worker PRIVATE Psapi)
+endif()
+set_target_properties(cceda_native_worker PROPERTIES
+    WIN32_EXECUTABLE FALSE
+    DISABLE_PRECOMPILE_HEADERS ON)
+
 add_library(cceda_ui_widgets STATIC
     src/ui/GeometryTreeModel.cpp
     src/ui/GeometryTreeModel.h
@@ -395,7 +419,7 @@ target_compile_definitions(CCEDA PRIVATE
     _WIN32_WINNT=0x0A00
     CCEDA_OCC_RESOURCE_DIR=L\"${OpenCASCADE_RESOURCE_DIR}\"
     CCEDA_GMSH_EXECUTABLE_PATH=L\"${CCEDA_GMSH_EXECUTABLE}\")
-add_dependencies(CCEDA cceda_gmsh_worker)
+add_dependencies(CCEDA cceda_gmsh_worker cceda_native_worker)
 set_target_properties(CCEDA PROPERTIES
     WIN32_EXECUTABLE TRUE
     DISABLE_PRECOMPILE_HEADERS ON
@@ -403,7 +427,7 @@ set_target_properties(CCEDA PROPERTIES
     VS_DEBUGGER_ENVIRONMENT "PATH=${OpenCASCADE_BINARY_DIR};${CCEDA_QT_ROOT}/bin;%PATH%")
 
 if(MSVC)
-    foreach(target cceda_domain cceda_mesh_quality cceda_mesh_quality_json cceda_mesh_gmsh cceda_mesh_export_gmsh cceda_mesh_export_vtk cceda_mesh_export_abaqus cceda_mesh_codec cceda_meshing_protocol cceda_meshing_worker_client cceda_application cceda_platform_windows cceda_geometry_occ cceda_visualization_occ cceda_ui_widgets cceda_gmsh_worker CCEDA)
+    foreach(target cceda_domain cceda_mesh_quality cceda_mesh_optimizer cceda_mesh_quality_json cceda_mesh_gmsh cceda_mesh_export_gmsh cceda_mesh_export_vtk cceda_mesh_export_abaqus cceda_mesh_codec cceda_meshing_protocol cceda_meshing_worker_client cceda_application cceda_platform_windows cceda_geometry_occ cceda_visualization_occ cceda_ui_widgets cceda_gmsh_worker cceda_native_worker CCEDA)
         target_compile_options(${target} PRIVATE /utf-8 /W4)
     endforeach()
 endif()
@@ -463,6 +487,7 @@ set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT CCEDA)
 set_target_properties(
     cceda_domain
     cceda_mesh_quality
+    cceda_mesh_optimizer
     cceda_mesh_gmsh
     cceda_mesh_export_gmsh
     cceda_mesh_export_vtk
@@ -721,6 +746,14 @@ if(BUILD_TESTING)
         cceda_mesh_quality)
     add_test(NAME mesh.quality COMMAND cceda_mesh_quality_tests)
 
+    add_executable(cceda_native_tetrahedral_optimizer_tests
+        tests/NativeTetrahedralOptimizerTests.cpp)
+    target_link_libraries(cceda_native_tetrahedral_optimizer_tests PRIVATE
+        cceda_mesh_optimizer
+        cceda_mesh_quality)
+    add_test(NAME mesh.native_tetrahedral_optimizer
+        COMMAND cceda_native_tetrahedral_optimizer_tests)
+
     add_executable(cceda_mesh_settings_json_tests tests/MeshSettingsJsonTests.cpp)
     target_link_libraries(cceda_mesh_settings_json_tests PRIVATE cceda_project_settings)
     add_test(NAME persistence.mesh_settings_json COMMAND cceda_mesh_settings_json_tests)
@@ -862,13 +895,14 @@ if(BUILD_TESTING)
         TKPrim)
     set_property(TARGET cceda_meshing_job_controller_tests
         PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
-    add_dependencies(cceda_meshing_job_controller_tests cceda_gmsh_worker)
+    add_dependencies(cceda_meshing_job_controller_tests cceda_gmsh_worker cceda_native_worker)
     add_test(
         NAME application.meshing_job_controller
         COMMAND cceda_meshing_job_controller_tests
                 $<TARGET_FILE:cceda_gmsh_worker>
                 ${CCEDA_GMSH_EXECUTABLE}
-                "${CCEDA_TEST_STEP_FILE}")
+                "${CCEDA_TEST_STEP_FILE}"
+                $<TARGET_FILE:cceda_native_worker>)
     set_tests_properties(application.meshing_job_controller PROPERTIES
         TIMEOUT 90
         LABELS "integration;application;meshing"
@@ -945,6 +979,7 @@ if(BUILD_TESTING)
         cceda_domain_tests
         cceda_mesh_model_tests
         cceda_mesh_quality_tests
+        cceda_native_tetrahedral_optimizer_tests
         cceda_mesh_binary_codec_tests
         cceda_mesh_quality_json_tests
         cceda_viewport_widget_tests

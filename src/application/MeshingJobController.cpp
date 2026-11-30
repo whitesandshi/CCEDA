@@ -318,7 +318,12 @@ private:
     domain::MeshRevision currentMeshRevision,
     domain::GeometryRevision currentGeometryRevision) const
   {
-    const QFileInfo workerInfo(configuration_.workerExecutable);
+    const bool useNativeWorker =
+      submission.request.backend == domain::MeshOptimizationBackend::Native;
+    const QString& selectedWorker = useNativeWorker
+      ? configuration_.nativeWorkerExecutable
+      : configuration_.workerExecutable;
+    const QFileInfo workerInfo(selectedWorker);
     const QFileInfo backendInfo(configuration_.backendExecutable);
     return currentGeometryRevision > 0
       && currentMeshRevision > 0
@@ -328,9 +333,10 @@ private:
       && submission.request.sourceGeometryRevision == currentGeometryRevision
       && domain::isValidMeshingResourceLimits(submission.resourceLimits)
       && QDir::isAbsolutePath(configuration_.jobsRoot)
-      && QDir::isAbsolutePath(configuration_.workerExecutable)
+      && QDir::isAbsolutePath(selectedWorker)
       && workerInfo.isFile()
-      && (configuration_.backendExecutable.isEmpty()
+      && (useNativeWorker
+        || configuration_.backendExecutable.isEmpty()
         || (QDir::isAbsolutePath(configuration_.backendExecutable)
           && backendInfo.isFile()))
       && !configuration_.mainBuildId.isEmpty();
@@ -494,9 +500,15 @@ private:
 
     state_ = State::Running;
     lastStage_ = "initializing";
+    const bool useNativeWorker = active_->isOptimization
+      && active_->optimizationSubmission.request.backend
+        == domain::MeshOptimizationBackend::Native;
+    const QString selectedWorker = useNativeWorker
+      ? configuration_.nativeWorkerExecutable
+      : configuration_.workerExecutable;
     const auto startFailure = workerClient_.start({
-      configuration_.workerExecutable,
-      configuration_.backendExecutable,
+      selectedWorker,
+      useNativeWorker ? QString{} : configuration_.backendExecutable,
       active_->preparedJob->workspace,
       active_->jobId(),
       active_->sourceGeometryRevision,
@@ -512,6 +524,7 @@ private:
       (!active_->isOptimization && !active_->submission.localConstraints.empty())
         ? meshing::meshConstraintsProtocolSha256(active_->submission.localConstraints)
         : QString{},
+      useNativeWorker ? QStringLiteral("native") : QStringLiteral("gmsh"),
     });
     if (startFailure)
     {

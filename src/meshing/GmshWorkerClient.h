@@ -34,6 +34,7 @@ struct GmshWorkerLaunchRequest
   domain::MeshRevision targetMeshRevision = 0;
   std::uint64_t expectedLocalConstraintCount = 0;
   QString expectedLocalConstraintsSha256;
+  QString expectedBackendId;
 };
 
 struct GmshWorkerProgress

@@ -55,6 +55,8 @@ public:
     const application::AcceptedMeshQuality& quality);
   [[nodiscard]] domain::MeshGenerationSettings settings() const noexcept;
   [[nodiscard]] domain::MeshGenerationMode mode() const noexcept;
+  [[nodiscard]] domain::MeshOptimizationBackend optimizationBackend() const noexcept;
+  [[nodiscard]] domain::MeshOptimizationMode optimizationMode() const noexcept;
   [[nodiscard]] domain::MeshingResourceLimits resourceLimits() const noexcept;
   [[nodiscard]] domain::MeshingRetryPolicy retryPolicy() const noexcept;
   [[nodiscard]] std::vector<domain::MeshConstraint> localConstraints() const;
@@ -110,6 +112,8 @@ private:
   QSpinBox* maximumThreads_ = nullptr;
   QSpinBox* maximumMinutes_ = nullptr;
   QSpinBox* maximumMemoryMiB_ = nullptr;
+  QComboBox* optimizationBackend_ = nullptr;
+  QComboBox* optimizationMode_ = nullptr;
   QPushButton* resetDefaultsButton_ = nullptr;
   QPushButton* generateButton_ = nullptr;
   QPushButton* optimizeButton_ = nullptr;

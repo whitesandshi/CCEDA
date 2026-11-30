@@ -89,6 +89,16 @@ int main()
     "unknown optimization mode is rejected");
   request.mode = MeshOptimizationMode::Standard;
 
+  expect(request.backend == MeshOptimizationBackend::Gmsh,
+    "default optimization backend is Gmsh");
+  request.backend = MeshOptimizationBackend::Native;
+  expect(isValidMeshOptimizationRequest(request),
+    "native optimization backend is valid");
+  request.backend = static_cast<MeshOptimizationBackend>(77);
+  expect(!isValidMeshOptimizationRequest(request),
+    "unknown optimization backend is rejected");
+  request.backend = MeshOptimizationBackend::Gmsh;
+
   request.maximumThreads = MaximumMeshingThreads + 1;
   expect(!isValidMeshOptimizationRequest(request),
     "out-of-range thread count is rejected");

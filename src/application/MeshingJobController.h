@@ -26,6 +26,7 @@ struct MeshingRuntimeConfiguration
   QString jobsRoot;
   QString mainBuildId;
   std::uint64_t maximumGeometryBytes = 0;
+  QString nativeWorkerExecutable;
 };
 
 struct MeshingJobSubmission

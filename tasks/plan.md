@@ -418,6 +418,14 @@ The following phases address immediate debugging ergonomics, million-element mem
 - [x] Implement `meshing::AbaqusInpMeshExporter` (`abaqus-inp` 1.0, `elsets`, ASCII `S3`/`C3D4` deck with region/face/interface `*ELSET`s, named Material `*ELSET`s, Boundary `*ELSET` + `*_NODES` `*NSET`s, 16-ID wrapping, and identifier sanitization) (`meshing.abaqus_inp_mesh_exporter`).
 - [x] Compose `GmshMsh41MeshExporter`, `VtkVtuMeshExporter`, and `AbaqusInpMeshExporter` at `src/ui/main.cpp`, expose all formats in `MainWindowMeshExport.cpp`, update `translations/cceda_zh_CN.ts` and specifications, and run full Release x64 build & CTest verification.
 
+### Phase 48: Native 3D Tetrahedral Mesh Optimizer (`cceda_mesh_optimizer` & `cceda_native_worker`)
+
+- [x] Extend `domain::MeshOptimizationSettings` with `MeshOptimizationBackend` (`Gmsh` and `Native`) and domain contract validation (`domain.mesh_optimization_settings`).
+- [x] Implement dependency-free `cceda_mesh_optimizer` (`NativeTetrahedralOptimizer.h`/`.cpp`) combining boundary-pinned interior quality-driven smoothing (smart Laplacian + max-min directional search over Scaled Jacobian, minimum dihedral angle, and aspect ratio) with interior 2-3 and 3-2 bistellar flips preserving exact boundary/interface `Triangle3` topology, regions, and Solid associations (`mesh.native_tetrahedral_optimizer`).
+- [x] Add isolated `cceda_native_worker` executable behind protocol 0.1 (`NativeOptimizerWorker.cpp`) with zero Gmsh or OCCT dependencies.
+- [x] Wire `Native` optimization dispatch, protocol validation, and boundary/region-preserving artifact verification into `GmshExecutableJobWorkspace`, `GmshWorkerClient`, `MeshingJobController`, and `MeshingOptimizationVerifier`, verified end-to-end in `application.meshing_job_controller`.
+- [x] Expose Optimizer backend (`Native (Smooth + Flips)` / `Gmsh (Relocate3D)`) and mode (`Standard` / `Multi-pass`) controls in `MeshingTaskPanel`, wire `MainWindowMeshing.cpp` and `src/ui/main.cpp`, update `translations/cceda_zh_CN.ts`, and verify full Release build & 50/50 CTest suite.
+
 ## Future Expansion Considerations (Mid- to Long-Term)
 
 Capabilities below are intentionally deferred beyond the short-term engineering backlog and tracked as strategic extensions (see [`docs/roadmap.md`](../docs/roadmap.md)):
