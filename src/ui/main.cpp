@@ -1,12 +1,15 @@
 #include "MainWindow.h"
 
+#include "application/CompositeMeshExporter.h"
 #include "geometry/OccGeometryHealingService.h"
 #include "geometry/OccGeometryQueryService.h"
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryService.h"
 #include "geometry/OccGeometrySnapshotService.h"
 #include "geometry/OccGeometryValidationService.h"
+#include "meshing/AbaqusInpMeshExporter.h"
 #include "meshing/GmshMsh41MeshExporter.h"
+#include "meshing/VtkVtuMeshExporter.h"
 #include "platform/WindowsStagedFilePublisher.h"
 #include "visualization/OccViewportController.h"
 
@@ -116,7 +119,12 @@ int main(int argc, char* argv[])
   const auto viewportController =
       std::make_shared<cceda::visualization::OccViewportController>(repository);
   const auto meshExporter =
-      std::make_shared<cceda::meshing::GmshMsh41MeshExporter>();
+      std::make_shared<cceda::application::CompositeMeshExporter>(
+          std::vector<std::shared_ptr<cceda::application::IMeshExporter>>{
+              std::make_shared<cceda::meshing::GmshMsh41MeshExporter>(),
+              std::make_shared<cceda::meshing::VtkVtuMeshExporter>(),
+              std::make_shared<cceda::meshing::AbaqusInpMeshExporter>(),
+          });
   const auto filePublisher =
       std::make_shared<cceda::platform::WindowsStagedFilePublisher>();
 

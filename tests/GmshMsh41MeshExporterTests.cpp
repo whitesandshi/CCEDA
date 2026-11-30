@@ -68,6 +68,7 @@ cceda::domain::MeshExportSettings supportedSettings()
   using namespace cceda::domain;
 
   MeshExportSettings settings;
+  settings.formatId = "gmsh-msh";
   settings.formatVersion = MeshExportFormatVersion{4, 1};
   settings.encoding = MeshExportEncoding::Ascii;
   settings.regionPolicyId = "physical-groups";
@@ -342,6 +343,15 @@ int main(int argc, char* argv[])
   }
 
   domain::MeshExportSettings unsupported = settings;
+  unsupported.formatId = "vtk-vtu";
+  const QString wrongFormatFile = temporaryDirectory.filePath("wrong-format.stage");
+  expect(exporter.writeStagedMesh(
+      mesh, unsupported, pathFromQString(wrongFormatFile)).status
+      == MeshExportStageStatus::UnsupportedSettings
+      && !QFile::exists(wrongFormatFile),
+    "a non-gmsh-msh format ID is rejected without creating a staging file");
+
+  unsupported = settings;
   unsupported.formatVersion = domain::MeshExportFormatVersion{4, 0};
   expect(exporter.writeStagedMesh(
       mesh, unsupported,

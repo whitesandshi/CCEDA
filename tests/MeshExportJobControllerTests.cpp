@@ -68,6 +68,7 @@ cceda::domain::ProjectState makeReadyProject()
 cceda::domain::MeshExportSettings supportedSettings()
 {
   return {
+    "gmsh-msh",
     cceda::domain::MeshExportFormatVersion{4, 1},
     cceda::domain::MeshExportEncoding::Ascii,
     "physical-groups",

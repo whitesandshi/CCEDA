@@ -327,6 +327,13 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Carry `namedGroups` in `MeshExportSettings` and emit 3D/2D Physical Groups in `GmshMsh41MeshExporter` (ASCII & Binary, verified with Gmsh readback).
 - [x] Add `NamedGroupsPanel` (`Groups` tab), wire tree/3D selection, healing remap, `.cceda` Save/Open, MSH 4.1 export, `zh_CN` translations, and `ui.named_groups_panel` tests.
 
+### 9. Multi-Solver Mesh Exporters (VTK `.vtu` & CalculiX/Abaqus `.inp`)
+- [x] Add explicit canonical `formatId` validation to `domain::MeshExportSettings` and whitelist `"gmsh-msh"` inside `GmshMsh41MeshExporter`.
+- [x] Add `application::CompositeMeshExporter` (`application.composite_mesh_exporter`) to dispatch staged exports across registered `IMeshExporter` adapters.
+- [x] Add `meshing::VtkVtuMeshExporter` (ASCII & raw appended Binary `.vtu` with `PointData`/`CellData`/`FieldData`, conformal interface tags, and `MeshNamedGroup` membership arrays; `meshing.vtk_vtu_mesh_exporter`).
+- [x] Add `meshing::AbaqusInpMeshExporter` (ASCII `S3`/`C3D4` `.inp` deck with region/face/interface `*ELSET`s and `MeshNamedGroup` `*ELSET`/`*NSET` blocks; `meshing.abaqus_inp_mesh_exporter`).
+- [x] Wire `CompositeMeshExporter` into `src/ui/main.cpp`, expose MSH/VTU/INP filters in `MainWindowMeshExport.cpp`, update `translations/cceda_zh_CN.ts`, and verify full Release build and CTest suite.
+
 ---
 
 ## Future Expansion Considerations (Mid- to Long-Term)

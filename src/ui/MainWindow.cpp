@@ -332,7 +332,8 @@ void MainWindow::createActions()
   exportMeshAction_ = new QAction(
       style()->standardIcon(QStyle::SP_DialogSaveButton), tr("Export Mesh..."), this);
   exportMeshAction_->setObjectName("exportMeshAction");
-  exportMeshAction_->setToolTip(tr("Export the current mesh as a Gmsh MSH 4.1 file"));
+  exportMeshAction_->setToolTip(
+      tr("Export the current mesh as MSH 4.1, VTK VTU, or CalculiX/Abaqus INP"));
   exportMeshAction_->setEnabled(false);
   connect(exportMeshAction_, &QAction::triggered, this,
           [this] { exportCurrentMeshDialog(); });

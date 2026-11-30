@@ -96,7 +96,8 @@ struct NodeClassification
 
 [[nodiscard]] bool supports(const domain::MeshExportSettings& settings)
 {
-  return settings.formatVersion.has_value()
+  return settings.formatId == "gmsh-msh"
+    && settings.formatVersion.has_value()
     && settings.formatVersion->major == 4
     && settings.formatVersion->minor == 1
     && (settings.encoding == domain::MeshExportEncoding::Ascii

@@ -410,6 +410,14 @@ The following phases address immediate debugging ergonomics, million-element mem
 - [x] Carry `namedGroups` in `domain::MeshExportSettings` and emit deterministic 3D Volume and 2D Surface Physical Groups in `GmshMsh41MeshExporter` (ASCII & Binary MSH 4.1, verified via Gmsh executable readback in `meshing.gmsh_msh41_mesh_exporter`).
 - [x] Add `NamedGroupsPanel` (`Groups` tab in `MainWindow`) synchronized with model tree / 3D selection, geometry-healing remapping, `.cceda` Save/Open, MSH 4.1 export, and Simplified Chinese translations (`ui.named_groups_panel`, `ui.i18n`).
 
+### Phase 47: Multi-Solver Mesh Exporters (VTK `.vtu` & CalculiX/Abaqus `.inp`)
+
+- [x] Extend `domain::MeshExportSettings` with explicit canonical `formatId` validation (`isValidMeshExportFormatId`) while keeping concrete format whitelists inside adapters (`domain.mesh_export_settings`).
+- [x] Add `application::CompositeMeshExporter` dispatching staged writes across statically registered `IMeshExporter` adapters with fail-closed `UnsupportedSettings` handling (`application.composite_mesh_exporter`).
+- [x] Implement `meshing::VtkVtuMeshExporter` (`vtk-vtu` 1.0, `cell-data`, ASCII XML & raw little-endian appended Binary with `UInt64` headers, `PointData`/`CellData`/`FieldData`, conformal interface tags, and `MeshNamedGroup` membership arrays) with exclusive staging creation (`meshing.vtk_vtu_mesh_exporter`).
+- [x] Implement `meshing::AbaqusInpMeshExporter` (`abaqus-inp` 1.0, `elsets`, ASCII `S3`/`C3D4` deck with region/face/interface `*ELSET`s, named Material `*ELSET`s, Boundary `*ELSET` + `*_NODES` `*NSET`s, 16-ID wrapping, and identifier sanitization) (`meshing.abaqus_inp_mesh_exporter`).
+- [x] Compose `GmshMsh41MeshExporter`, `VtkVtuMeshExporter`, and `AbaqusInpMeshExporter` at `src/ui/main.cpp`, expose all formats in `MainWindowMeshExport.cpp`, update `translations/cceda_zh_CN.ts` and specifications, and run full Release x64 build & CTest verification.
+
 ## Future Expansion Considerations (Mid- to Long-Term)
 
 Capabilities below are intentionally deferred beyond the short-term engineering backlog and tracked as strategic extensions (see [`docs/roadmap.md`](../docs/roadmap.md)):

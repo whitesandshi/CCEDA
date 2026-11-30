@@ -672,9 +672,9 @@
         <translation>导出网格...</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="318"/>
-        <source>Export the current mesh as a Gmsh MSH 4.1 file</source>
-        <translation>将当前网格导出为 Gmsh MSH 4.1 文件</translation>
+        <location filename="../src/ui/MainWindow.cpp" line="335"/>
+        <source>Export the current mesh as MSH 4.1, VTK VTU, or CalculiX/Abaqus INP</source>
+        <translation>将当前网格导出为 MSH 4.1、VTK VTU 或 CalculiX/Abaqus INP 文件</translation>
     </message>
     <message>
         <location filename="../src/ui/MainWindow.cpp" line="324"/>
@@ -1651,14 +1651,29 @@ This operation may change B-Rep topology, assign a new geometry revision, and ma
         <translation>面板</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindowMeshExport.cpp" line="98"/>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="104"/>
         <source>Gmsh MSH 4.1 ASCII (*.msh)</source>
         <translation>Gmsh MSH 4.1 ASCII (*.msh)</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindowMeshExport.cpp" line="99"/>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="105"/>
         <source>Gmsh MSH 4.1 Binary (*.msh)</source>
         <translation>Gmsh MSH 4.1 二进制 (*.msh)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="106"/>
+        <source>VTK Unstructured Grid ASCII (*.vtu)</source>
+        <translation>VTK 非结构网格 ASCII (*.vtu)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="107"/>
+        <source>VTK Unstructured Grid Binary (*.vtu)</source>
+        <translation>VTK 非结构网格二进制 (*.vtu)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindowMeshExport.cpp" line="108"/>
+        <source>CalculiX / Abaqus ASCII (*.inp)</source>
+        <translation>CalculiX / Abaqus ASCII (*.inp)</translation>
     </message>
     <message>
         <location filename="../src/ui/MainWindowMeshExport.cpp" line="103"/>

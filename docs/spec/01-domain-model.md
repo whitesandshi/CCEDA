@@ -169,15 +169,16 @@ Export settings are dependency-free typed values and have no implementation
 defaults until the decisions in the PRD are frozen. A request is structurally
 valid only when it explicitly contains:
 
+- a stable canonical format identifier (`formatId`);
 - a format major/minor version with a positive major value;
 - an encoding value of `Ascii` or `Binary`;
 - a stable region-writing policy ID.
 
-Region policy IDs use at most 64 ASCII characters and match
+Format IDs and region policy IDs use at most 64 ASCII characters and match
 `[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*`. They are identifiers, never command-line
 text. Domain validation checks only structural completeness; each concrete
-exporter MUST separately whitelist supported versions and policy IDs before it
-writes a file.
+exporter MUST separately whitelist supported format IDs, versions, encodings,
+and policy IDs before it writes a file.
 
 ## 8. Neutral Mesh
 
@@ -220,32 +221,42 @@ MUST leave the final file unchanged and remove the staging file. The exporter
 MUST whitelist supported format versions, encodings, and region policies; it
 MUST NOT interpret a policy ID as executable text or construct commands from it.
 
-### 8.1 Initial Gmsh Exporter Capability
+### 8.1 Concrete Mesh Exporter Capabilities
 
-The concrete exporter supports the explicit combinations `MSH 4.1`, `Ascii` or
-`Binary`, and region policy `physical-groups`. This support matrix is an
-adapter capability, not a product default. Every other structurally valid
-combination returns `UnsupportedSettings` without creating a staging file.
+Concrete staged exporters are statically composed behind `CompositeMeshExporter`
+at the UI composition root. Each adapter whitelists its supported
+`(formatId, formatVersion, encoding, regionPolicyId)` tuple and returns
+`UnsupportedSettings` without creating a staging file for any other request:
 
-The writer preserves positive neutral node and element IDs as MSH tags. It
-groups Triangle3 and Tetrahedron4 elements by stable region, conformal interface
-pair, and geometry association, emits element types 2 and 4 respectively, and
-assigns each positive `MeshRegionId` as the matching two-dimensional and
-three-dimensional Physical Group tag (`region-<id>-surface` and
-`region-<id>-volume`). When `Triangle3` elements carry source CAD `Face`
-associations distinct from their region Solid IDs, the adapter also emits
-deterministic 2D Surface Physical Groups named `surface-<sanitizedFaceId>`
-(and `interface-<regionA>-<regionB>` for shared conformal multi-region
-interfaces) with unique positive physical tags above the maximum region ID so
-downstream solvers can assign boundary and interface conditions directly. Region
-or surface Physical Group tags that cannot be represented by a positive MSH
-integer are rejected before file creation. These adapter-generated groups are
-not user-authored named groups.
+- **Gmsh MSH 4.1 (`GmshMsh41MeshExporter`)**: supports `formatId="gmsh-msh"`,
+  version `4.1`, `Ascii` or `Binary`, and region policy `physical-groups`. The
+  writer preserves positive neutral node and element IDs as MSH tags, emits
+  region Physical Groups (`region-<id>-surface`, `region-<id>-volume`),
+  deterministic 2D Surface Physical Groups (`surface-<sanitizedFaceId>` and
+  conformal `interface-<regionA>-<regionB>`), and user-authored `Material`
+  (3D) / `Boundary` (2D) `MeshNamedGroup` Physical Groups.
+- **VTK XML UnstructuredGrid (`VtkVtuMeshExporter`)**: supports
+  `formatId="vtk-vtu"`, version `1.0`, `Ascii` (`format="ascii"`) or `Binary`
+  (`format="appended"` with raw little-endian `<AppendedData encoding="raw">`
+  and `header_type="UInt64"`), and region policy `cell-data`. Emits sorted
+  nodes (`Float64` `Points`, `UInt64` `NodeId`), sorted `VTK_TRIANGLE` (5) /
+  `VTK_TETRA` (10) cells, `CellData` (`ElementId`, `RegionId`,
+  `GeometryIdIndex`, optional conformal `InterfaceRegionA`/`InterfaceRegionB`,
+  and `UInt8` indicator arrays for matched `MeshNamedGroup`s), and `FieldData`
+  revision metadata.
+- **CalculiX / Abaqus Deck (`AbaqusInpMeshExporter`)**: supports
+  `formatId="abaqus-inp"`, version `1.0`, `Ascii`, and region policy `elsets`.
+  Emits `*HEADING`, `*NODE, NSET=NALL`, `*ELEMENT` blocks (`TYPE=S3` for
+  `Triangle3` under `REGION_<id>_SURFACE`, `TYPE=C3D4` for `Tetrahedron4`
+  under `REGION_<id>_VOLUME`), deterministic `SURFACE_*` and conformal
+  `INTERFACE_*` `*ELSET` blocks, and sanitized user-authored `MeshNamedGroup`
+  `*ELSET`s (plus matching `*_NODES` `*NSET`s for `Boundary` groups), wrapped
+  at 16 IDs per line.
 
-The staging path MUST not already exist. The concrete exporter uses an
-operating-system exclusive create operation, streams the file without building
-a second full-mesh copy, and removes only the file it created if writing or
-flushing fails. A pre-existing path is never truncated or removed.
+For every adapter, the staging path MUST not already exist. Each concrete
+exporter uses an operating-system exclusive create operation, streams output
+without building a second full-mesh copy, and removes only the file it created
+if writing or flushing fails. A pre-existing path is never truncated or removed.
 
 ### 8.2 Revision-Checked Final Publication
 

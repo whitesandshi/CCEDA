@@ -28,7 +28,13 @@ int main()
     "export settings have no implicit defaults");
 
   settings.formatVersion = MeshExportFormatVersion{4, 1};
+  settings.encoding = MeshExportEncoding::Ascii;
   settings.regionPolicyId = "physical-groups";
+  expect(!isValidMeshExportSettings(settings),
+    "an explicit format ID is required");
+
+  settings.formatId = "gmsh-msh";
+  settings.encoding.reset();
   expect(!isValidMeshExportSettings(settings),
     "an explicit encoding is required");
 
@@ -38,6 +44,28 @@ int main()
   settings.encoding = MeshExportEncoding::Binary;
   expect(isValidMeshExportSettings(settings),
     "explicit binary settings are structurally valid");
+
+  for (const std::string_view invalidFormat : {
+         "", "Gmsh-Msh", "gmsh msh", "gmsh/msh",
+         ".gmsh", "gmsh-", "gmsh..msh", "1gmsh"})
+  {
+    settings.formatId = invalidFormat;
+    expect(!isValidMeshExportSettings(settings),
+      "an unsafe or non-canonical format ID is rejected");
+  }
+  settings.formatId = std::string(MaximumMeshExportFormatIdLength + 1, 'a');
+  expect(!isValidMeshExportSettings(settings),
+    "an oversized format ID is rejected");
+  settings.formatId = std::string(MaximumMeshExportFormatIdLength, 'a');
+  expect(isValidMeshExportSettings(settings),
+    "a maximum-length canonical format ID is structurally valid");
+  settings.formatId = "vtk-vtu";
+  expect(isValidMeshExportSettings(settings),
+    "explicit VTK VTU format ID is structurally valid");
+  settings.formatId = "abaqus-inp";
+  expect(isValidMeshExportSettings(settings),
+    "explicit Abaqus INP format ID is structurally valid");
+  settings.formatId = "gmsh-msh";
 
   settings.formatVersion = MeshExportFormatVersion{0, 1};
   expect(!isValidMeshExportSettings(settings),

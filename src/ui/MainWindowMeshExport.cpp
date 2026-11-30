@@ -15,13 +15,17 @@
 namespace
 {
 cceda::domain::MeshExportSettings workbenchMeshExportSettings(
+  std::string formatId,
+  cceda::domain::MeshExportFormatVersion version,
   cceda::domain::MeshExportEncoding encoding,
+  std::string regionPolicyId,
   std::vector<cceda::domain::MeshNamedGroup> namedGroups)
 {
   return {
-    cceda::domain::MeshExportFormatVersion{4, 1},
+    std::move(formatId),
+    version,
     encoding,
-    "physical-groups",
+    std::move(regionPolicyId),
     std::move(namedGroups),
   };
 }
@@ -98,33 +102,91 @@ void MainWindow::exportCurrentMeshDialog()
   const QString suggestedPath = QDir(
     QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
       .filePath(baseName + ".msh");
-  const QString asciiFilter = tr("Gmsh MSH 4.1 ASCII (*.msh)");
-  const QString binaryFilter = tr("Gmsh MSH 4.1 Binary (*.msh)");
-  QString selectedFilter = asciiFilter;
+  const QString mshAsciiFilter = tr("Gmsh MSH 4.1 ASCII (*.msh)");
+  const QString mshBinaryFilter = tr("Gmsh MSH 4.1 Binary (*.msh)");
+  const QString vtuAsciiFilter = tr("VTK Unstructured Grid ASCII (*.vtu)");
+  const QString vtuBinaryFilter = tr("VTK Unstructured Grid Binary (*.vtu)");
+  const QString inpAsciiFilter = tr("CalculiX / Abaqus ASCII (*.inp)");
+  const QString allFilesFilter = tr("All files (*.*)");
+  QString selectedFilter = mshAsciiFilter;
+  const QString filters = QStringList{
+    mshAsciiFilter,
+    mshBinaryFilter,
+    vtuAsciiFilter,
+    vtuBinaryFilter,
+    inpAsciiFilter,
+    allFilesFilter,
+  }.join(";;");
   const QString selectedPath = QFileDialog::getSaveFileName(this,
-    tr("Export Current Mesh"), suggestedPath,
-    QString("%1;;%2;;%3").arg(asciiFilter, binaryFilter, tr("All files (*.*)")),
-    &selectedFilter);
+    tr("Export Current Mesh"), suggestedPath, filters, &selectedFilter);
   if (selectedPath.isEmpty())
   {
     return;
   }
 
-  const auto encoding = selectedFilter == binaryFilter
-    ? domain::MeshExportEncoding::Binary
-    : domain::MeshExportEncoding::Ascii;
+  auto namedGroups = namedGroupsPanel_
+    ? namedGroupsPanel_->namedGroups()
+    : std::vector<domain::MeshNamedGroup>{};
+  domain::MeshExportSettings exportSettings;
+  if (selectedFilter == mshBinaryFilter)
+  {
+    exportSettings = workbenchMeshExportSettings(
+      "gmsh-msh", {4, 1}, domain::MeshExportEncoding::Binary,
+      "physical-groups", std::move(namedGroups));
+  }
+  else if (selectedFilter == vtuAsciiFilter)
+  {
+    exportSettings = workbenchMeshExportSettings(
+      "vtk-vtu", {1, 0}, domain::MeshExportEncoding::Ascii,
+      "cell-data", std::move(namedGroups));
+  }
+  else if (selectedFilter == vtuBinaryFilter)
+  {
+    exportSettings = workbenchMeshExportSettings(
+      "vtk-vtu", {1, 0}, domain::MeshExportEncoding::Binary,
+      "cell-data", std::move(namedGroups));
+  }
+  else if (selectedFilter == inpAsciiFilter)
+  {
+    exportSettings = workbenchMeshExportSettings(
+      "abaqus-inp", {1, 0}, domain::MeshExportEncoding::Ascii,
+      "elsets", std::move(namedGroups));
+  }
+  else if (selectedFilter == allFilesFilter)
+  {
+    const QString suffix = QFileInfo(selectedPath).suffix().toLower();
+    if (suffix == "vtu")
+    {
+      exportSettings = workbenchMeshExportSettings(
+        "vtk-vtu", {1, 0}, domain::MeshExportEncoding::Ascii,
+        "cell-data", std::move(namedGroups));
+    }
+    else if (suffix == "inp")
+    {
+      exportSettings = workbenchMeshExportSettings(
+        "abaqus-inp", {1, 0}, domain::MeshExportEncoding::Ascii,
+        "elsets", std::move(namedGroups));
+    }
+    else
+    {
+      exportSettings = workbenchMeshExportSettings(
+        "gmsh-msh", {4, 1}, domain::MeshExportEncoding::Ascii,
+        "physical-groups", std::move(namedGroups));
+    }
+  }
+  else
+  {
+    exportSettings = workbenchMeshExportSettings(
+      "gmsh-msh", {4, 1}, domain::MeshExportEncoding::Ascii,
+      "physical-groups", std::move(namedGroups));
+  }
 
   std::optional<application::MeshExportResult> immediateResult;
   try
   {
     const std::filesystem::path finalPath = std::filesystem::absolute(
       std::filesystem::path(selectedPath.toStdWString())).lexically_normal();
-    immediateResult = meshExportController_->start(
-      workbenchMeshExportSettings(
-        encoding,
-        namedGroupsPanel_ ? namedGroupsPanel_->namedGroups()
-                          : std::vector<domain::MeshNamedGroup>{}),
-      finalPath);
+    immediateResult = meshExportController_->start(exportSettings, finalPath);
   }
   catch (...)
   {

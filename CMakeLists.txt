@@ -179,10 +179,31 @@ target_link_libraries(cceda_mesh_gmsh PUBLIC cceda_domain)
 
 add_library(cceda_mesh_export_gmsh STATIC
     src/meshing/GmshMsh41MeshExporter.cpp
-    src/meshing/GmshMsh41MeshExporter.h)
+    src/meshing/GmshMsh41MeshExporter.h
+    src/meshing/MeshExportHelpers.h)
 target_include_directories(cceda_mesh_export_gmsh
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_mesh_export_gmsh
+    PUBLIC cceda_application
+    PRIVATE Qt6::Core)
+
+add_library(cceda_mesh_export_vtk STATIC
+    src/meshing/VtkVtuMeshExporter.cpp
+    src/meshing/VtkVtuMeshExporter.h
+    src/meshing/MeshExportHelpers.h)
+target_include_directories(cceda_mesh_export_vtk
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cceda_mesh_export_vtk
+    PUBLIC cceda_application
+    PRIVATE Qt6::Core)
+
+add_library(cceda_mesh_export_abaqus STATIC
+    src/meshing/AbaqusInpMeshExporter.cpp
+    src/meshing/AbaqusInpMeshExporter.h
+    src/meshing/MeshExportHelpers.h)
+target_include_directories(cceda_mesh_export_abaqus
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cceda_mesh_export_abaqus
     PUBLIC cceda_application
     PRIVATE Qt6::Core)
 
@@ -229,6 +250,8 @@ target_link_libraries(cceda_meshing_worker_client
 
 add_library(cceda_application STATIC
     src/application/AcceptedMeshQuality.cpp
+    src/application/CompositeMeshExporter.cpp
+    src/application/CompositeMeshExporter.h
     src/application/IMeshExporter.h
     src/application/IStagedFilePublisher.h
     src/application/MeshExportJobController.cpp
@@ -358,6 +381,8 @@ target_link_libraries(CCEDA PRIVATE
     cceda_domain
     cceda_geometry_occ
     cceda_mesh_export_gmsh
+    cceda_mesh_export_vtk
+    cceda_mesh_export_abaqus
     cceda_platform_windows
     cceda_project_package
     cceda_visualization_occ)
@@ -378,7 +403,7 @@ set_target_properties(CCEDA PROPERTIES
     VS_DEBUGGER_ENVIRONMENT "PATH=${OpenCASCADE_BINARY_DIR};${CCEDA_QT_ROOT}/bin;%PATH%")
 
 if(MSVC)
-    foreach(target cceda_domain cceda_mesh_quality cceda_mesh_quality_json cceda_mesh_gmsh cceda_mesh_export_gmsh cceda_mesh_codec cceda_meshing_protocol cceda_meshing_worker_client cceda_application cceda_platform_windows cceda_geometry_occ cceda_visualization_occ cceda_ui_widgets cceda_gmsh_worker CCEDA)
+    foreach(target cceda_domain cceda_mesh_quality cceda_mesh_quality_json cceda_mesh_gmsh cceda_mesh_export_gmsh cceda_mesh_export_vtk cceda_mesh_export_abaqus cceda_mesh_codec cceda_meshing_protocol cceda_meshing_worker_client cceda_application cceda_platform_windows cceda_geometry_occ cceda_visualization_occ cceda_ui_widgets cceda_gmsh_worker CCEDA)
         target_compile_options(${target} PRIVATE /utf-8 /W4)
     endforeach()
 endif()
@@ -440,6 +465,8 @@ set_target_properties(
     cceda_mesh_quality
     cceda_mesh_gmsh
     cceda_mesh_export_gmsh
+    cceda_mesh_export_vtk
+    cceda_mesh_export_abaqus
     cceda_mesh_quality_json
     cceda_mesh_codec
     cceda_meshing_protocol
@@ -625,6 +652,15 @@ if(BUILD_TESTING)
     add_test(NAME application.mesh_exporter_contract
         COMMAND cceda_mesh_exporter_contract_tests)
 
+    add_executable(cceda_composite_mesh_exporter_tests
+        tests/CompositeMeshExporterTests.cpp)
+    target_link_libraries(cceda_composite_mesh_exporter_tests PRIVATE
+        cceda_application)
+    add_test(NAME application.composite_mesh_exporter
+        COMMAND cceda_composite_mesh_exporter_tests)
+    set_tests_properties(application.composite_mesh_exporter PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+
     add_executable(cceda_mesh_export_transaction_tests
         tests/MeshExportTransactionTests.cpp)
     target_link_libraries(cceda_mesh_export_transaction_tests PRIVATE
@@ -654,6 +690,30 @@ if(BUILD_TESTING)
     set_tests_properties(meshing.gmsh_msh41_mesh_exporter PROPERTIES
         TIMEOUT 30
         LABELS "integration;meshing")
+
+    add_executable(cceda_vtk_vtu_mesh_exporter_tests
+        tests/VtkVtuMeshExporterTests.cpp)
+    target_link_libraries(cceda_vtk_vtu_mesh_exporter_tests PRIVATE
+        Qt6::Core
+        cceda_mesh_export_vtk)
+    add_test(NAME meshing.vtk_vtu_mesh_exporter
+        COMMAND cceda_vtk_vtu_mesh_exporter_tests)
+    set_tests_properties(meshing.vtk_vtu_mesh_exporter PROPERTIES
+        TIMEOUT 30
+        LABELS "meshing"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+
+    add_executable(cceda_abaqus_inp_mesh_exporter_tests
+        tests/AbaqusInpMeshExporterTests.cpp)
+    target_link_libraries(cceda_abaqus_inp_mesh_exporter_tests PRIVATE
+        Qt6::Core
+        cceda_mesh_export_abaqus)
+    add_test(NAME meshing.abaqus_inp_mesh_exporter
+        COMMAND cceda_abaqus_inp_mesh_exporter_tests)
+    set_tests_properties(meshing.abaqus_inp_mesh_exporter PROPERTIES
+        TIMEOUT 30
+        LABELS "meshing"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
 
     add_executable(cceda_mesh_quality_tests
         tests/MeshQualityTests.cpp)
@@ -890,6 +950,9 @@ if(BUILD_TESTING)
         cceda_viewport_widget_tests
         cceda_gmsh_msh41_reader_tests
         cceda_gmsh_msh41_mesh_exporter_tests
+        cceda_composite_mesh_exporter_tests
+        cceda_vtk_vtu_mesh_exporter_tests
+        cceda_abaqus_inp_mesh_exporter_tests
         cceda_mesh_export_job_controller_tests
         cceda_mesh_export_transaction_tests
         cceda_geometry_map_tests

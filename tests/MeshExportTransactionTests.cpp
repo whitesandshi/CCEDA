@@ -64,6 +64,7 @@ cceda::domain::MeshExportSettings supportedSettings()
   using namespace cceda::domain;
 
   MeshExportSettings settings;
+  settings.formatId = "gmsh-msh";
   settings.formatVersion = MeshExportFormatVersion{4, 1};
   settings.encoding = MeshExportEncoding::Ascii;
   settings.regionPolicyId = "physical-groups";
