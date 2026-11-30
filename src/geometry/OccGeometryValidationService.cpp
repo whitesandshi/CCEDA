@@ -19,11 +19,15 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <OSD_Parallel.hxx>
+#include <Poly_Triangle.hxx>
+#include <Poly_Triangulation.hxx>
 #include <QUuid>
 #include <Standard_Failure.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -33,6 +37,7 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <array>
@@ -53,6 +58,9 @@ constexpr double kExcessiveToleranceMm = 0.1;
 constexpr double kInterfaceGapThresholdMm = 0.1;
 constexpr double kTouchingDistanceToleranceMm = 1.0e-6;
 constexpr double kOverlapVolumeThresholdMm3 = 1.0e-9;
+constexpr std::size_t kMaxFacesForAutomaticBopCheck = 512;
+constexpr std::size_t kMaxFreeformFacesForAutomaticBopCheck = 24;
+constexpr std::size_t kMaxBsplinePolesForAutomaticBopCheck = 512;
 
 std::string newIssueUuid()
 {
@@ -77,7 +85,7 @@ domain::SolidBrepCheckResult checkShape(
 
   try
   {
-    if (BRepCheck_Analyzer(shape).IsValid())
+    if (BRepCheck_Analyzer(shape, true, true).IsValid())
     {
       result.status = SolidBrepCheckStatus::Valid;
       return result;
@@ -161,19 +169,49 @@ void inspectEntityIssues(const domain::GeometryEntity& entity,
     else if (entity.kind == domain::GeometryKind::Face && shape.ShapeType() == TopAbs_FACE)
     {
       const TopoDS_Face face = TopoDS::Face(shape);
-      GProp_GProps gprops;
-      BRepGProp::SurfaceProperties(face, gprops);
-      const double area = std::abs(gprops.Mass());
-      if (std::isfinite(area) && area < kSmallFaceThresholdMm2)
+      bool clearlyLargeFace = false;
+      TopLoc_Location faceLoc;
+      const occ::handle<Poly_Triangulation> tri = BRep_Tool::Triangulation(face, faceLoc);
+      if (!tri.IsNull() && tri->NbTriangles() > 0)
       {
-        issues.push_back({
-          newIssueUuid(), "GEO_SMALL_FACE",
-          domain::GeometryIssueCategory::SmallFeature,
-          domain::GeometryIssueSeverity::Warning,
-          "geometry.validation.smallFace",
-          domain::GeometryIssueRepairability::NeedsConfirmation,
-          entity.id,
-          area});
+        const double scale = faceLoc.IsIdentity() ? 1.0 : std::abs(faceLoc.Transformation().ScaleFactor());
+        const double areaScale = scale * scale;
+        double triArea = 0.0;
+        const double safeSkipArea = 100.0 * kSmallFaceThresholdMm2;
+        const int nTri = tri->NbTriangles();
+        for (int ti = 1; ti <= nTri; ++ti)
+        {
+          int n1 = 0, n2 = 0, n3 = 0;
+          tri->Triangle(ti).Get(n1, n2, n3);
+          const gp_Pnt p1 = tri->Node(n1);
+          const gp_Pnt p2 = tri->Node(n2);
+          const gp_Pnt p3 = tri->Node(n3);
+          const gp_Vec v12(p1, p2);
+          const gp_Vec v13(p1, p3);
+          triArea += 0.5 * v12.CrossMagnitude(v13) * areaScale;
+          if (triArea > safeSkipArea)
+          {
+            clearlyLargeFace = true;
+            break;
+          }
+        }
+      }
+      if (!clearlyLargeFace)
+      {
+        GProp_GProps gprops;
+        BRepGProp::SurfaceProperties(face, gprops);
+        const double area = std::abs(gprops.Mass());
+        if (std::isfinite(area) && area < kSmallFaceThresholdMm2)
+        {
+          issues.push_back({
+            newIssueUuid(), "GEO_SMALL_FACE",
+            domain::GeometryIssueCategory::SmallFeature,
+            domain::GeometryIssueSeverity::Warning,
+            "geometry.validation.smallFace",
+            domain::GeometryIssueRepairability::NeedsConfirmation,
+            entity.id,
+            area});
+        }
       }
       const double tol = BRep_Tool::Tolerance(face);
       if (std::isfinite(tol) && tol > kExcessiveToleranceMm)
@@ -204,19 +242,35 @@ void inspectEntityIssues(const domain::GeometryEntity& entity,
       }
       else
       {
-        GProp_GProps gprops;
-        BRepGProp::LinearProperties(edge, gprops);
-        const double length = std::abs(gprops.Mass());
-        if (std::isfinite(length) && length < kSmallEdgeThresholdMm)
+        // Exact triangle-inequality lower bound: arc length >= straight-line chord between distinct endpoints.
+        TopoDS_Vertex vFirst;
+        TopoDS_Vertex vLast;
+        TopExp::Vertices(edge, vFirst, vLast);
+        bool clearlyLongEdge = false;
+        if (!vFirst.IsNull() && !vLast.IsNull() && !vFirst.IsSame(vLast))
         {
-          issues.push_back({
-            newIssueUuid(), "GEO_SMALL_EDGE",
-            domain::GeometryIssueCategory::SmallFeature,
-            domain::GeometryIssueSeverity::Warning,
-            "geometry.validation.smallEdge",
-            domain::GeometryIssueRepairability::NeedsConfirmation,
-            entity.id,
-            length});
+          const double chord = BRep_Tool::Pnt(vFirst).Distance(BRep_Tool::Pnt(vLast));
+          if (std::isfinite(chord) && chord >= kSmallEdgeThresholdMm)
+          {
+            clearlyLongEdge = true;
+          }
+        }
+        if (!clearlyLongEdge)
+        {
+          GProp_GProps gprops;
+          BRepGProp::LinearProperties(edge, gprops);
+          const double length = std::abs(gprops.Mass());
+          if (std::isfinite(length) && length < kSmallEdgeThresholdMm)
+          {
+            issues.push_back({
+              newIssueUuid(), "GEO_SMALL_EDGE",
+              domain::GeometryIssueCategory::SmallFeature,
+              domain::GeometryIssueSeverity::Warning,
+              "geometry.validation.smallEdge",
+              domain::GeometryIssueRepairability::NeedsConfirmation,
+              entity.id,
+              length});
+          }
         }
       }
       const double tol = BRep_Tool::Tolerance(edge);
@@ -253,19 +307,91 @@ void inspectEntityIssues(const domain::GeometryEntity& entity,
   }
 }
 
+bool solidExceedsAutoBopBudget(const TopoDS_Shape& shape,
+                               std::size_t knownFaceCount,
+                               std::size_t& outMetricValue)
+{
+  if (knownFaceCount > kMaxFacesForAutomaticBopCheck)
+  {
+    outMetricValue = knownFaceCount;
+    return true;
+  }
+  std::size_t faceCount = 0;
+  std::size_t freeformFaces = 0;
+  std::size_t totalPoles = 0;
+  try
+  {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
+    {
+      if (++faceCount > kMaxFacesForAutomaticBopCheck)
+      {
+        outMetricValue = faceCount;
+        return true;
+      }
+      const BRepAdaptor_Surface surf(TopoDS::Face(ex.Current()), false);
+      const GeomAbs_SurfaceType st = surf.GetType();
+      if (st == GeomAbs_BSplineSurface || st == GeomAbs_BezierSurface)
+      {
+        ++freeformFaces;
+        const int nu = std::max(0, surf.NbUPoles());
+        const int nv = std::max(0, surf.NbVPoles());
+        totalPoles += static_cast<std::size_t>(nu) * static_cast<std::size_t>(nv);
+        if (freeformFaces > kMaxFreeformFacesForAutomaticBopCheck
+            || totalPoles > kMaxBsplinePolesForAutomaticBopCheck)
+        {
+          outMetricValue = totalPoles > kMaxBsplinePolesForAutomaticBopCheck ? totalPoles : freeformFaces;
+          return true;
+        }
+      }
+      else if (st == GeomAbs_OffsetSurface || st == GeomAbs_OtherSurface)
+      {
+        if (++freeformFaces > kMaxFreeformFacesForAutomaticBopCheck)
+        {
+          outMetricValue = freeformFaces;
+          return true;
+        }
+      }
+    }
+  }
+  catch (const Standard_Failure&)
+  {
+  }
+  outMetricValue = faceCount;
+  return false;
+}
+
 void checkSolidSelfIntersection(const std::string& targetId,
                                 const TopoDS_Shape& shape,
+                                std::size_t knownFaceCount,
+                                bool runParallel,
+                                bool& outExceedsBudget,
                                 std::vector<domain::GeometryIssue>& issues)
 {
+  outExceedsBudget = false;
   if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID)
   {
+    return;
+  }
+  std::size_t complexityMetric = 0;
+  if (solidExceedsAutoBopBudget(shape, knownFaceCount, complexityMetric))
+  {
+    outExceedsBudget = true;
+    issues.push_back({
+      newIssueUuid(), "GEO_DEEP_CHECK_SKIPPED",
+      domain::GeometryIssueCategory::Intersection,
+      domain::GeometryIssueSeverity::Info,
+      "geometry.validation.deepCheckSkipped",
+      domain::GeometryIssueRepairability::None,
+      targetId,
+      static_cast<double>(complexityMetric),
+      {targetId}});
     return;
   }
   try
   {
     BRepAlgoAPI_Check checker;
     checker.SetData(shape, false, true);
-    checker.SetRunParallel(false);
+    checker.SetRunParallel(runParallel);
     checker.Perform();
     if (checker.HasErrors() || checker.IsValid())
     {
@@ -318,6 +444,8 @@ struct SolidCheckEntry
 {
   std::string id;
   TopoDS_Shape shape;
+  std::size_t faceCount = 0;
+  bool exceedsAutoBopBudget = false;
   Aabb bounds;
   Aabb tightBounds;
   bool isAxisAlignedBox = false;
@@ -333,16 +461,37 @@ using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 constexpr double kPi = 3.14159265358979323846;
 
-SolidCheckEntry buildSolidCheckEntry(std::string id, const TopoDS_Shape& shape)
+SolidCheckEntry buildSolidCheckEntry(std::string id, const TopoDS_Shape& shape, bool exceedsBudget)
 {
   SolidCheckEntry entry;
   entry.id = std::move(id);
   entry.shape = shape;
+  entry.exceedsAutoBopBudget = exceedsBudget;
+
+  ShapeMap shells;
+  ShapeMap faces;
+  ShapeMap edges;
+  ShapeMap vertices;
+  try
+  {
+    TopExp::MapShapes(shape, TopAbs_SHELL, shells);
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    TopExp::MapShapes(shape, TopAbs_VERTEX, vertices);
+    entry.faceCount = static_cast<std::size_t>(faces.Extent());
+  }
+  catch (const Standard_Failure&)
+  {
+    return entry;
+  }
 
   try
   {
+    // Use triangulation-accelerated optimal bounds on complex or dense freeform solids
+    // while keeping exact analytical bounds on simple primitives (boxes/spheres/cylinders).
+    const bool useTriangulation = faces.Extent() > 32 || entry.exceedsAutoBopBudget;
     Bnd_Box box;
-    BRepBndLib::AddOptimal(shape, box, false, false);
+    BRepBndLib::AddOptimal(shape, box, useTriangulation, false);
     if (!box.IsVoid())
     {
       double x0 = 0.0, y0 = 0.0, z0 = 0.0, x1 = 0.0, y1 = 0.0, z1 = 0.0;
@@ -366,14 +515,6 @@ SolidCheckEntry buildSolidCheckEntry(std::string id, const TopoDS_Shape& shape)
 
   try
   {
-    ShapeMap shells;
-    ShapeMap faces;
-    ShapeMap edges;
-    ShapeMap vertices;
-    TopExp::MapShapes(shape, TopAbs_SHELL, shells);
-    TopExp::MapShapes(shape, TopAbs_FACE, faces);
-    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
-    TopExp::MapShapes(shape, TopAbs_VERTEX, vertices);
 
     bool allFacesPlanar = (faces.Extent() > 0);
     bool allFacesAxisAligned = allFacesPlanar;
@@ -679,11 +820,12 @@ void appendOverlapIssue(const SolidCheckEntry& a,
 
 void checkBooleanOverlap(const SolidCheckEntry& a,
                          const SolidCheckEntry& b,
+                         bool runParallel,
                          std::vector<domain::GeometryIssue>& issues)
 {
   BRepAlgoAPI_Common common(a.shape, b.shape);
   common.SetNonDestructive(true);
-  common.SetRunParallel(false);
+  common.SetRunParallel(runParallel);
   common.Build();
   if (!common.IsDone() || common.HasErrors())
   {
@@ -801,8 +943,10 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
 
   std::sort(candidates.begin(), candidates.end());
 
-  for (const auto& [i, j] : candidates)
-  {
+  const auto evaluateCandidate = [&](std::size_t candIdx,
+                                     bool innerParallel,
+                                     std::vector<domain::GeometryIssue>& outIssues) {
+    const auto [i, j] = candidates[candIdx];
     const SolidCheckEntry& a = solids[i];
     const SolidCheckEntry& b = solids[j];
 
@@ -814,20 +958,20 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
         const double gap = std::sqrt(aabbDistanceSquared(a.tightBounds, b.tightBounds));
         if (gap > kInterfaceGapThresholdMm)
         {
-          continue;
+          return;
         }
         if (gap > kTouchingDistanceToleranceMm)
         {
-          appendGapIssue(a, b, gap, issues);
-          continue;
+          appendGapIssue(a, b, gap, outIssues);
+          return;
         }
         double crossArea = 0.0;
         const double overlapVol = aabbOverlapVolumeUpperBound(a.tightBounds, b.tightBounds, crossArea);
         if (overlapVol > kOverlapVolumeThresholdMm3)
         {
-          appendOverlapIssue(a, b, overlapVol, issues);
+          appendOverlapIssue(a, b, overlapVol, outIssues);
         }
-        continue;
+        return;
       }
 
       // Analytic fast path 2: Full Sphere vs Full Sphere (e.g., BGA solder ball array).
@@ -837,19 +981,19 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
           a.sphereCenter.Distance(b.sphereCenter) - a.sphereRadius - b.sphereRadius;
         if (gap > kInterfaceGapThresholdMm)
         {
-          continue;
+          return;
         }
         if (gap > kTouchingDistanceToleranceMm)
         {
-          appendGapIssue(a, b, gap, issues);
-          continue;
+          appendGapIssue(a, b, gap, outIssues);
+          return;
         }
         if (gap >= 0.0)
         {
-          continue;
+          return;
         }
-        checkBooleanOverlap(a, b, issues);
-        continue;
+        checkBooleanOverlap(a, b, innerParallel, outIssues);
+        return;
       }
 
       // Analytic fast path 3: Full Sphere vs Axis-aligned Box (e.g., BGA solder ball on substrate/die).
@@ -870,16 +1014,16 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
           const double gap = distToBox - sphere.sphereRadius;
           if (gap > kInterfaceGapThresholdMm)
           {
-            continue;
+            return;
           }
           if (gap > kTouchingDistanceToleranceMm)
           {
-            appendGapIssue(a, b, gap, issues);
-            continue;
+            appendGapIssue(a, b, gap, outIssues);
+            return;
           }
           if (gap >= 0.0)
           {
-            continue;
+            return;
           }
           const double depth = -gap;
           if (depth < 2.0 * sphere.sphereRadius)
@@ -888,29 +1032,47 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
               kPi * depth * depth * (sphere.sphereRadius - depth / 3.0);
             if (capVol <= kOverlapVolumeThresholdMm3)
             {
-              continue;
+              return;
             }
           }
         }
-        checkBooleanOverlap(a, b, issues);
-        continue;
+        checkBooleanOverlap(a, b, innerParallel, outIssues);
+        return;
+      }
+
+      // Skip O(F^2) general B-Rep pairwise extrema/boolean checks on very high-face-count
+      // or dense freeform B-Spline solids and emit an explicit Info diagnostic.
+      if (a.exceedsAutoBopBudget || b.exceedsAutoBopBudget
+          || a.faceCount > kMaxFacesForAutomaticBopCheck
+          || b.faceCount > kMaxFacesForAutomaticBopCheck)
+      {
+        outIssues.push_back({
+          newIssueUuid(), "GEO_DEEP_CHECK_SKIPPED",
+          domain::GeometryIssueCategory::Intersection,
+          domain::GeometryIssueSeverity::Info,
+          "geometry.validation.deepCheckSkipped",
+          domain::GeometryIssueRepairability::None,
+          a.id,
+          static_cast<double>(std::max(a.faceCount, b.faceCount)),
+          {a.id, b.id}});
+        return;
       }
 
       // General B-Rep distance check with tight-AABB & separating-plane overlap pruning.
       BRepExtrema_DistShapeShape dist(a.shape, b.shape, kTouchingDistanceToleranceMm);
       if (!dist.IsDone())
       {
-        continue;
+        return;
       }
       const double gap = dist.Value();
       if (!std::isfinite(gap))
       {
-        continue;
+        return;
       }
       if (gap > kTouchingDistanceToleranceMm && gap <= kInterfaceGapThresholdMm)
       {
-        appendGapIssue(a, b, gap, issues);
-        continue;
+        appendGapIssue(a, b, gap, outIssues);
+        return;
       }
       if (gap <= kTouchingDistanceToleranceMm)
       {
@@ -919,18 +1081,38 @@ void checkSolidPairs(const std::vector<SolidCheckEntry>& solids,
           aabbOverlapVolumeUpperBound(a.tightBounds, b.tightBounds, maxCrossArea);
         if (aabbVolUpper <= kOverlapVolumeThresholdMm3)
         {
-          continue;
+          return;
         }
         if (provenNonOverlappingBySeparatingPlane(a, b, maxCrossArea))
         {
-          continue;
+          return;
         }
-        checkBooleanOverlap(a, b, issues);
+        checkBooleanOverlap(a, b, innerParallel, outIssues);
       }
     }
     catch (const Standard_Failure&)
     {
     }
+  };
+
+  if (candidates.size() > 1)
+  {
+    std::vector<std::vector<domain::GeometryIssue>> perCandidateIssues(candidates.size());
+    OSD_Parallel::For(0, static_cast<int>(candidates.size()), [&](int idx) {
+      evaluateCandidate(static_cast<std::size_t>(idx), false,
+                        perCandidateIssues[static_cast<std::size_t>(idx)]);
+    });
+    for (auto& bucket : perCandidateIssues)
+    {
+      for (auto& issue : bucket)
+      {
+        issues.push_back(std::move(issue));
+      }
+    }
+  }
+  else if (candidates.size() == 1)
+  {
+    evaluateCandidate(0, true, issues);
   }
 }
 }
@@ -987,12 +1169,15 @@ domain::GeometryValidationReport OccGeometryValidationService::checkDocumentBrep
     report.status = GeometryValidationReportStatus::RevisionMismatch;
     return report;
   }
-  if (snapshot.status != OccShapeLookupStatus::Found)
+  if (snapshot.status != OccShapeLookupStatus::Found || !snapshot.document || !snapshot.topologyShapes)
   {
     return report;
   }
 
-  for (const auto& warning : snapshot.document.scaleWarnings)
+  const auto& document = *snapshot.document;
+  const auto& topologyShapes = *snapshot.topologyShapes;
+
+  for (const auto& warning : document.scaleWarnings)
   {
     if (warning == "ABNORMAL_SCALE_LARGE" || warning == "ABNORMAL_SCALE_SMALL"
         || warning == "ABNORMAL_UNIT_SCALE")
@@ -1008,37 +1193,167 @@ domain::GeometryValidationReport OccGeometryValidationService::checkDocumentBrep
     }
   }
 
-  std::vector<SolidCheckEntry> solids;
-  for (const auto& entity : snapshot.document.entities)
+  struct SolidWorkItem
   {
-    const auto shape = snapshot.topologyShapes.find(entity.id);
+    std::size_t entityIndex = 0;
+    bool found = false;
+    TopoDS_Shape shape;
+  };
+  struct SolidWorkOutput
+  {
+    domain::SolidBrepCheckResult check;
+    std::vector<domain::GeometryIssue> issues;
+    std::optional<SolidCheckEntry> entry;
+  };
+  struct NonSolidWorkItem
+  {
+    std::size_t entityIndex = 0;
+    TopoDS_Shape shape;
+  };
+
+  std::vector<SolidWorkItem> solidItems;
+  std::vector<NonSolidWorkItem> nonSolidItems;
+  nonSolidItems.reserve(document.entities.size());
+
+  for (std::size_t idx = 0; idx < document.entities.size(); ++idx)
+  {
+    const auto& entity = document.entities[idx];
+    const auto shapeIt = topologyShapes.find(entity.id);
     if (entity.kind == domain::GeometryKind::Solid)
     {
-      if (shape == snapshot.topologyShapes.end())
+      if (shapeIt == topologyShapes.end())
       {
-        report.solidChecks.push_back({revision, entity.id, domain::SolidBrepCheckStatus::TargetNotFound});
-        continue;
+        solidItems.push_back({idx, false, {}});
       }
-      auto solidCheck = checkShape(revision, entity.id, shape->second);
-      if (solidCheck.issue)
+      else
       {
-        report.issues.push_back(*solidCheck.issue);
+        solidItems.push_back({idx, true, shapeIt->second});
       }
-      if (!shape->second.IsNull() && shape->second.ShapeType() == TopAbs_SOLID)
-      {
-        checkSolidSelfIntersection(entity.id, shape->second, report.issues);
-        if (solidCheck.status == domain::SolidBrepCheckStatus::Valid)
-        {
-          solids.push_back(buildSolidCheckEntry(entity.id, shape->second));
-        }
-      }
-      report.solidChecks.push_back(std::move(solidCheck));
     }
-    else if (shape != snapshot.topologyShapes.end())
+    else if (shapeIt != topologyShapes.end()
+             && (entity.kind == domain::GeometryKind::Shell
+                 || entity.kind == domain::GeometryKind::Face
+                 || entity.kind == domain::GeometryKind::Edge
+                 || entity.kind == domain::GeometryKind::Vertex))
     {
-      inspectEntityIssues(entity, shape->second, report.issues);
+      nonSolidItems.push_back({idx, shapeIt->second});
     }
   }
+
+  const bool reusePrecheckedValidity = snapshot.precheckedSolidValidity;
+  const bool outerParallelSolids = solidItems.size() > 1;
+  std::vector<SolidWorkOutput> solidOutputs(solidItems.size());
+  const auto processSolidItem = [&](std::size_t i) {
+    const SolidWorkItem& item = solidItems[i];
+    const domain::GeometryEntity& entity = document.entities[item.entityIndex];
+    SolidWorkOutput& out = solidOutputs[i];
+    if (!item.found)
+    {
+      out.check = {revision, entity.id, domain::SolidBrepCheckStatus::TargetNotFound};
+      return;
+    }
+
+    if (reusePrecheckedValidity && !item.shape.IsNull()
+        && item.shape.ShapeType() == TopAbs_SOLID)
+    {
+      out.check = {revision, entity.id,
+        entity.valid ? domain::SolidBrepCheckStatus::Valid
+                     : domain::SolidBrepCheckStatus::Invalid};
+      if (!entity.valid)
+      {
+        out.check.issue = domain::GeometryIssue{
+          newIssueUuid(),
+          "GEO_INVALID_BREP",
+          domain::GeometryIssueCategory::Validity,
+          domain::GeometryIssueSeverity::Error,
+          "geometry.validation.invalidBrep",
+          domain::GeometryIssueRepairability::None,
+          entity.id,
+          std::nullopt};
+      }
+    }
+    else
+    {
+      out.check = checkShape(revision, entity.id, item.shape);
+    }
+
+    if (out.check.issue)
+    {
+      out.issues.push_back(*out.check.issue);
+    }
+    if (!item.shape.IsNull() && item.shape.ShapeType() == TopAbs_SOLID)
+    {
+      bool exceedsBudget = false;
+      checkSolidSelfIntersection(entity.id, item.shape, entity.faceCount,
+                                 !outerParallelSolids, exceedsBudget, out.issues);
+      if (out.check.status == domain::SolidBrepCheckStatus::Valid)
+      {
+        out.entry = buildSolidCheckEntry(entity.id, item.shape, exceedsBudget);
+      }
+    }
+  };
+
+  if (solidItems.size() > 1)
+  {
+    OSD_Parallel::For(0, static_cast<int>(solidItems.size()), [&](int idx) {
+      processSolidItem(static_cast<std::size_t>(idx));
+    });
+  }
+  else if (solidItems.size() == 1)
+  {
+    processSolidItem(0);
+  }
+
+  // Inspect Shell/Face/Edge/Vertex issues in parallel chunks while preserving document order.
+  constexpr std::size_t kChunkSize = 1024;
+  const std::size_t numChunks = (nonSolidItems.size() + kChunkSize - 1) / kChunkSize;
+  std::vector<std::vector<domain::GeometryIssue>> nonSolidChunkIssues(numChunks);
+  if (numChunks > 1)
+  {
+    OSD_Parallel::For(0, static_cast<int>(numChunks), [&](int chunkIdx) {
+      const std::size_t begin = static_cast<std::size_t>(chunkIdx) * kChunkSize;
+      const std::size_t end = std::min(begin + kChunkSize, nonSolidItems.size());
+      auto& bucket = nonSolidChunkIssues[static_cast<std::size_t>(chunkIdx)];
+      for (std::size_t k = begin; k < end; ++k)
+      {
+        const auto& item = nonSolidItems[k];
+        inspectEntityIssues(document.entities[item.entityIndex], item.shape, bucket);
+      }
+    });
+  }
+  else if (numChunks == 1)
+  {
+    auto& bucket = nonSolidChunkIssues[0];
+    for (const auto& item : nonSolidItems)
+    {
+      inspectEntityIssues(document.entities[item.entityIndex], item.shape, bucket);
+    }
+  }
+
+  // Merge solid checks, valid solids, and all issues deterministically.
+  std::vector<SolidCheckEntry> solids;
+  solids.reserve(solidItems.size());
+  report.solidChecks.reserve(solidItems.size());
+  for (auto& out : solidOutputs)
+  {
+    for (auto& issue : out.issues)
+    {
+      report.issues.push_back(std::move(issue));
+    }
+    if (out.entry)
+    {
+      solids.push_back(std::move(*out.entry));
+    }
+    report.solidChecks.push_back(std::move(out.check));
+  }
+  for (auto& bucket : nonSolidChunkIssues)
+  {
+    for (auto& issue : bucket)
+    {
+      report.issues.push_back(std::move(issue));
+    }
+  }
+
   checkSolidPairs(solids, report.issues);
   report.status = GeometryValidationReportStatus::Completed;
   return report;

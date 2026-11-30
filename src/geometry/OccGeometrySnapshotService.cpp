@@ -304,6 +304,13 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
     return fail(GeometrySnapshotErrorCode::RevisionMismatch,
       "The requested geometry revision is not current");
   }
+  if (!topology.document || !topology.topologyShapes)
+  {
+    return fail(GeometrySnapshotErrorCode::RepositoryInconsistent,
+      "Geometry topology snapshot is unavailable");
+  }
+  const auto& topologyDoc = *topology.document;
+  const auto& topologyShapes = *topology.topologyShapes;
 
   try
   {
@@ -323,7 +330,8 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
     }
 
     std::unordered_map<std::string, const domain::GeometryEntity*> entities;
-    for (const domain::GeometryEntity& entity : topology.document.entities)
+    entities.reserve(topologyDoc.entities.size());
+    for (const domain::GeometryEntity& entity : topologyDoc.entities)
     {
       entities.emplace(entity.id, &entity);
     }
@@ -351,14 +359,14 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
     std::vector<SourceSolid> sourceSolids;
     ShapeIdMap faceIds;
 
-    for (const domain::GeometryEntity& entity : topology.document.entities)
+    for (const domain::GeometryEntity& entity : topologyDoc.entities)
     {
       if (entity.kind != domain::GeometryKind::Face)
       {
         continue;
       }
-      const auto face = topology.topologyShapes.find(entity.id);
-      if (face == topology.topologyShapes.end() || face->second.IsNull()
+      const auto face = topologyShapes.find(entity.id);
+      if (face == topologyShapes.end() || face->second.IsNull()
           || face->second.ShapeType() != TopAbs_FACE)
       {
         return fail(GeometrySnapshotErrorCode::RepositoryInconsistent,
@@ -370,7 +378,7 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
       }
     }
 
-    for (const domain::GeometryEntity& entity : topology.document.entities)
+    for (const domain::GeometryEntity& entity : topologyDoc.entities)
     {
       if (entity.kind == domain::GeometryKind::Part && entity.solidCount == 0)
       {
@@ -386,9 +394,9 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
         continue;
       }
 
-      const auto shape = topology.topologyShapes.find(entity.id);
+      const auto shape = topologyShapes.find(entity.id);
       const auto part = entities.find(entity.parentId);
-      if (shape == topology.topologyShapes.end() || shape->second.IsNull()
+      if (shape == topologyShapes.end() || shape->second.IsNull()
           || shape->second.ShapeType() != TopAbs_SOLID
           || part == entities.end()
           || part->second->kind != domain::GeometryKind::Part)

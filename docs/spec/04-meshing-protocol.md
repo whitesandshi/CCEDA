@@ -114,6 +114,20 @@ approved `Delaunay` volume algorithm. Protocol 0.1 accepts only the typed
 forbidden. Unknown members or out-of-range values fail before Gmsh starts.
 Hard resource-budget defaults remain a later contract.
 
+Optional `localConstraints` MAY be sealed into `request.json` (up to 1,000
+canonical `Solid` or `Face` sizing constraints, bounded to a 512 KiB
+`request.json` budget). Each entry carries `targetKind` (`solid` or `face`),
+`targetGeometryId`, `targetSizeMm`, `transitionDistanceMm`, and `enabled`. Inside
+`cceda_gmsh_worker`, enabled constraints resolve directly against imported Gmsh
+`dimTag` volume/surface provenance (covering conformal fragments and split faces)
+and translate into deterministic `Constant` and optional `Distance` + `Threshold`
+size fields combined under a `Min` background mesh field. Any enabled constraint
+referencing an unknown `Solid` or `Face` fails closed with `MESH_INPUT_INVALID`.
+When local constraints are present, `output/result.json` echoes
+`effectiveLocalConstraints`, and the control-plane `result` message echoes the
+constant-size `localConstraintCount` and `localConstraintsSha256` digest for
+main-process verification.
+
 Backend settings:
 
 - backend ID `gmsh`.

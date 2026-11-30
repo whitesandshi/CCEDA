@@ -5,8 +5,10 @@
 #include <QAbstractItemModel>
 #include <QString>
 
+#include <cstddef>
+#include <memory>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
 namespace cceda::ui
@@ -24,6 +26,7 @@ public:
                              int fetchBatchSize = DefaultFetchBatchSize);
 
   void setDocument(const domain::GeometryDocument& document);
+  void setDocument(std::shared_ptr<const domain::GeometryDocument> document);
   void clear();
 
   [[nodiscard]] QModelIndex indexForGeometryId(const std::string& geometryId);
@@ -36,7 +39,7 @@ public:
   [[nodiscard]] int rowCount(const QModelIndex& parent = QModelIndex()) const override;
   [[nodiscard]] int columnCount(const QModelIndex& parent = QModelIndex()) const override;
   [[nodiscard]] bool hasChildren(const QModelIndex& parent = QModelIndex()) const override;
-  [[nodiscard]] bool canFetchMore(const QModelIndex& parent) const override;
+  [[nodiscard]] bool canFetchMore(const QModelIndex& parent = QModelIndex()) const override;
   void fetchMore(const QModelIndex& parent) override;
   [[nodiscard]] QVariant data(const QModelIndex& index,
                               int role = Qt::DisplayRole) const override;
@@ -45,26 +48,22 @@ public:
   [[nodiscard]] Qt::ItemFlags flags(const QModelIndex& index) const override;
 
 private:
-  struct TreeNode
-  {
-    int entityIndex = -1;
-    int parentNodeIndex = -1;
-    int rowInParent = 0;
-    std::string id;
-    std::string name;
-    domain::GeometryKind kind = domain::GeometryKind::Other;
-    std::size_t faceCount = 0;
-    std::size_t edgeCount = 0;
-    std::vector<int> children;
-    int loadedChildCount = 0;
-  };
-
+  [[nodiscard]] std::size_t nodeCount() const noexcept;
+  [[nodiscard]] int childCountOf(int nodeIndex) const noexcept;
+  [[nodiscard]] int childAt(int parentNodeIndex, int row) const noexcept;
+  [[nodiscard]] int findNodeIndexById(std::string_view geometryId) const noexcept;
   [[nodiscard]] int nodeIndexFromModelIndex(const QModelIndex& index) const;
   [[nodiscard]] QModelIndex ensureNodeLoaded(int nodeIndex);
 
   int fetchBatchSize_ = DefaultFetchBatchSize;
-  std::vector<TreeNode> nodes_;
+  std::shared_ptr<const domain::GeometryDocument> document_;
+  std::vector<int> parentNode_;
+  std::vector<int> rowInParent_;
+  std::vector<int> childOffset_;
+  std::vector<int> childIndices_;
+  std::vector<int> loadedChildCount_;
   std::vector<int> rootChildren_;
-  std::unordered_map<std::string, int> nodeIndexById_;
+  std::vector<int> idHashSlots_;
+  std::size_t idHashMask_ = 0;
 };
 }

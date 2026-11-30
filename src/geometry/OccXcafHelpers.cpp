@@ -3,12 +3,15 @@
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BinXCAFDrivers_DocumentRetrievalDriver.hxx>
 #include <BinXCAFDrivers_DocumentStorageDriver.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <OSD_Parallel.hxx>
 #include <PCDM_ReadWriter.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TDF_Tool.hxx>
@@ -28,6 +31,7 @@
 #include <cstdint>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace cceda::geometry
@@ -325,7 +329,7 @@ PartAnalysisSummary analyzePartShape(const TopoDS_Shape& shape,
                                      const PartTopologyIndex& topo)
 {
   PartAnalysisSummary summary;
-  BRepCheck_Analyzer analyzer(shape);
+  BRepCheck_Analyzer analyzer(shape, true, true);
   summary.partValid = analyzer.IsValid();
 
   if (!summary.partValid)
@@ -345,18 +349,76 @@ PartAnalysisSummary analyzePartShape(const TopoDS_Shape& shape,
     fillValid(topo.vertices, summary.vertexValid);
   }
 
-  summary.solidVolumes.resize(static_cast<std::size_t>(topo.solids.Extent()) + 1, 0.0);
-  double signedTotalVolume = 0.0;
-  for (int i = 1; i <= topo.solids.Extent(); ++i)
+  const int nSolids = topo.solids.Extent();
+  summary.solidVolumes.resize(static_cast<std::size_t>(nSolids) + 1, 0.0);
+  std::vector<double> signedMasses(static_cast<std::size_t>(nSolids) + 1, 0.0);
+  if (nSolids > 1)
+  {
+    OSD_Parallel::For(1, nSolids + 1, [&](int i) {
+      GProp_GProps properties;
+      BRepGProp::VolumeProperties(topo.solids.FindKey(i), properties);
+      signedMasses[static_cast<std::size_t>(i)] = properties.Mass();
+    });
+  }
+  else if (nSolids == 1)
   {
     GProp_GProps properties;
-    BRepGProp::VolumeProperties(topo.solids.FindKey(i), properties);
-    const double mass = properties.Mass();
+    BRepGProp::VolumeProperties(topo.solids.FindKey(1), properties);
+    signedMasses[1] = properties.Mass();
+  }
+
+  double signedTotalVolume = 0.0;
+  for (int i = 1; i <= nSolids; ++i)
+  {
+    const double mass = signedMasses[static_cast<std::size_t>(i)];
     signedTotalVolume += mass;
     summary.solidVolumes[static_cast<std::size_t>(i)] = std::abs(mass);
   }
   summary.partVolume = std::abs(signedTotalVolume);
   return summary;
+}
+
+void preTessellateShape(const TopoDS_Shape& shape)
+{
+  if (shape.IsNull())
+  {
+    return;
+  }
+  try
+  {
+    constexpr double kDefaultDeviationCoefficient = 0.001;
+    constexpr double kDefaultDeviationAngleRad = 20.0 * 3.14159265358979323846 / 180.0;
+    Bnd_Box quickBox;
+    BRepBndLib::Add(shape, quickBox, false);
+    if (quickBox.IsVoid())
+    {
+      return;
+    }
+    if (quickBox.IsOpen())
+    {
+      if (!quickBox.HasFinitePart())
+      {
+        return;
+      }
+      quickBox = quickBox.FinitePart();
+    }
+    double x0 = 0.0, y0 = 0.0, z0 = 0.0, x1 = 0.0, y1 = 0.0, z1 = 0.0;
+    quickBox.Get(x0, y0, z0, x1, y1, z1);
+    const double maxDim = std::max({x1 - x0, y1 - y0, z1 - z0});
+    if (!std::isfinite(maxDim) || maxDim <= 0.0)
+    {
+      return;
+    }
+    // Match Prs3d::GetDeflection with a 0.7x safety factor so rotated/B-Spline parts
+    // also satisfy AIS_Shape::IsTessellated and skip UI-thread re-tessellation.
+    const double deflection = std::max(
+      maxDim * kDefaultDeviationCoefficient * 2.8, Precision::Confusion());
+    BRepMesh_IncrementalMesh mesher(shape, deflection, false, kDefaultDeviationAngleRad, true);
+    (void)mesher;
+  }
+  catch (const Standard_Failure&)
+  {
+  }
 }
 
 bool isRigidDirectLocation(const TopLoc_Location& loc)
@@ -766,11 +828,33 @@ void computeModelBoundsAndWarnings(domain::GeometryDocument& document,
                                    bool checkSourceUnits)
 {
   Bnd_Box modelBox;
-  for (const auto& record : records)
+  if (records.size() > 1)
   {
-    if (!record.shape.IsNull())
+    std::vector<Bnd_Box> perRecordBoxes(records.size());
+    OSD_Parallel::For(0, static_cast<int>(records.size()), [&](int idx) {
+      const auto& record = records[static_cast<std::size_t>(idx)];
+      if (!record.shape.IsNull())
+      {
+        BRepBndLib::AddOptimal(record.shape, perRecordBoxes[static_cast<std::size_t>(idx)],
+                               true, false);
+      }
+    });
+    for (const auto& box : perRecordBoxes)
     {
-      BRepBndLib::AddOptimal(record.shape, modelBox, false, false);
+      if (!box.IsVoid())
+      {
+        modelBox.Add(box);
+      }
+    }
+  }
+  else
+  {
+    for (const auto& record : records)
+    {
+      if (!record.shape.IsNull())
+      {
+        BRepBndLib::AddOptimal(record.shape, modelBox, true, false);
+      }
     }
   }
   if (!modelBox.IsVoid())
@@ -832,6 +916,23 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
   domainDocument.sourceName = sourceName;
   domainDocument.sourceLengthUnits = std::move(sourceLengthUnits);
 
+  struct CollectedNode
+  {
+    domain::GeometryEntity entity;
+    domain::GeometryDocument::LabelBinding binding;
+    std::size_t parentRecIdx = static_cast<std::size_t>(-1);
+    bool isAssembly = false;
+    bool shapeNotNull = false;
+    TopoDS_Shape shape;
+    PartTopologyIndex topo;
+    std::size_t analysisTaskIndex = static_cast<std::size_t>(-1);
+  };
+
+  struct AnalysisTask
+  {
+    std::size_t nodeIndex = 0;
+  };
+
   struct XcafNodeRecord
   {
     std::size_t entityIndex = 0;
@@ -845,9 +946,16 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
 
   std::vector<std::string> idsByDepth;
   std::vector<std::size_t> recordIdxByDepth;
-  std::vector<XcafNodeRecord> xcafNodes;
-  std::unordered_map<std::string, PartAnalysisSummary> rigidDefAnalysisCache;
+  std::vector<CollectedNode> collectedNodes;
+  std::vector<AnalysisTask> analysisTasks;
+  std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> rigidDefTaskByLabel;
 
+  std::vector<TopoDS_Shape> uniqueTessellationDefs;
+  std::unordered_set<std::string> seenTessellationLabels;
+  std::unordered_set<const TopoDS_TShape*> seenFaceTShapes;
+  bool hasSharedFacesAcrossDefs = false;
+
+  // Phase 1: Traverse XCAF hierarchy and collect per-part topology & deduplicated analysis tasks.
   std::size_t nodeIndex = 0;
   for (XCAFPrs_DocumentExplorer explorer(document, XCAFPrs_DocumentExplorerFlags_None);
        explorer.More(); explorer.Next(), ++nodeIndex)
@@ -866,7 +974,8 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
       : static_cast<std::size_t>(-1);
     idsByDepth[static_cast<std::size_t>(depth)] = node.Id.ToCString();
 
-    TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(node.RefLabel);
+    const TopoDS_Shape defShape = XCAFDoc_ShapeTool::GetShape(node.RefLabel);
+    TopoDS_Shape shape = defShape;
     if (!shape.IsNull())
     {
       shape.Location(node.Location);
@@ -876,83 +985,152 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
     TDF_Tool::Entry(node.RefLabel, definitionLabelAscii);
     const std::string definitionLabel = definitionLabelAscii.ToCString();
 
-    domain::GeometryEntity entity = makeNodeEntity(node, parentId, nodeIndex);
+    CollectedNode collected;
+    collected.entity = makeNodeEntity(node, parentId, nodeIndex);
+    collected.parentRecIdx = parentRecIdx;
+    collected.isAssembly = node.IsAssembly;
+    collected.shapeNotNull = !shape.IsNull();
+    collected.shape = shape;
 
-    PartTopologyIndex topo;
-    PartAnalysisSummary localAnalysis;
-    const PartAnalysisSummary* analysisPtr = nullptr;
-
-    if (!node.IsAssembly && !shape.IsNull())
-    {
-      collectTopologyRecursive(shape, 0, 0, 0, 0, 0, topo);
-      entity.solidCount = static_cast<std::size_t>(topo.solids.Extent());
-      entity.faceCount = static_cast<std::size_t>(topo.faces.Extent());
-      entity.edgeCount = static_cast<std::size_t>(topo.edges.Extent());
-      entity.vertexCount = static_cast<std::size_t>(topo.vertices.Extent());
-
-      const bool rigid = isRigidDirectLocation(node.Location);
-      if (rigid)
-      {
-        const auto cachedIt = rigidDefAnalysisCache.find(definitionLabel);
-        if (cachedIt != rigidDefAnalysisCache.end()
-            && cachedIt->second.solidVolumes.size() == entity.solidCount + 1)
-        {
-          analysisPtr = &cachedIt->second;
-        }
-        else
-        {
-          auto inserted = rigidDefAnalysisCache.emplace(
-            definitionLabel, analyzePartShape(shape, topo));
-          analysisPtr = &inserted.first->second;
-        }
-      }
-      else
-      {
-        localAnalysis = analyzePartShape(shape, topo);
-        analysisPtr = &localAnalysis;
-      }
-
-      entity.valid = analysisPtr->partValid;
-      entity.volume = analysisPtr->partVolume;
-    }
-
-    const std::size_t entityIdx = domainDocument.entities.size();
-    domainDocument.entities.push_back(entity);
-
-    const std::size_t recIdx = xcafNodes.size();
-    recordIdxByDepth[static_cast<std::size_t>(depth)] = recIdx;
-    xcafNodes.push_back({entityIdx, parentRecIdx, node.IsAssembly, !shape.IsNull(), false, true,
-      node.IsAssembly ? shape : TopoDS_Shape{}});
-
-    domain::GeometryDocument::LabelBinding binding{entity.id, node.Id.ToCString(),
-      definitionLabel, parentId, entity.name, entity.color, node.Style.IsVisible()};
+    collected.binding = {collected.entity.id, node.Id.ToCString(),
+      definitionLabel, parentId, collected.entity.name, collected.entity.color,
+      node.Style.IsVisible()};
     const gp_Trsf transform = node.LocalTrsf.Transformation();
     for (int row = 1; row <= 3; ++row)
     {
       for (int column = 1; column <= 4; ++column)
       {
-        binding.localTransform[static_cast<std::size_t>((row - 1) * 4 + (column - 1))] =
+        collected.binding.localTransform[static_cast<std::size_t>((row - 1) * 4 + (column - 1))] =
           transform.Value(row, column);
       }
     }
-    domainDocument.xcafLabels.push_back(std::move(binding));
+
+    const std::size_t recIdx = collectedNodes.size();
+    recordIdxByDepth[static_cast<std::size_t>(depth)] = recIdx;
 
     if (!node.IsAssembly && !shape.IsNull())
     {
-      domainDocument.solidCount += entity.solidCount;
-      domainDocument.shellCount += static_cast<std::size_t>(topo.shells.Extent());
-      domainDocument.faceCount += entity.faceCount;
-      domainDocument.wireCount += static_cast<std::size_t>(topo.wires.Extent());
-      domainDocument.edgeCount += entity.edgeCount;
-      domainDocument.vertexCount += entity.vertexCount;
+      collectTopologyRecursive(shape, 0, 0, 0, 0, 0, collected.topo);
+      collected.entity.solidCount = static_cast<std::size_t>(collected.topo.solids.Extent());
+      collected.entity.faceCount = static_cast<std::size_t>(collected.topo.faces.Extent());
+      collected.entity.edgeCount = static_cast<std::size_t>(collected.topo.edges.Extent());
+      collected.entity.vertexCount = static_cast<std::size_t>(collected.topo.vertices.Extent());
+
+      const bool rigid = isRigidDirectLocation(node.Location);
+      if (rigid)
+      {
+        const auto cachedIt = rigidDefTaskByLabel.find(definitionLabel);
+        if (cachedIt != rigidDefTaskByLabel.end()
+            && cachedIt->second.second == collected.entity.solidCount)
+        {
+          collected.analysisTaskIndex = cachedIt->second.first;
+        }
+        else
+        {
+          const std::size_t taskIdx = analysisTasks.size();
+          analysisTasks.push_back({recIdx});
+          rigidDefTaskByLabel[definitionLabel] = {taskIdx, collected.entity.solidCount};
+          collected.analysisTaskIndex = taskIdx;
+        }
+      }
+      else
+      {
+        const std::size_t taskIdx = analysisTasks.size();
+        analysisTasks.push_back({recIdx});
+        collected.analysisTaskIndex = taskIdx;
+      }
+
+      if (seenTessellationLabels.insert(definitionLabel).second)
+      {
+        uniqueTessellationDefs.push_back(defShape);
+        if (!hasSharedFacesAcrossDefs)
+        {
+          for (int fi = 1; fi <= collected.topo.faces.Extent(); ++fi)
+          {
+            const TopoDS_TShape* facePtr = collected.topo.faces.FindKey(fi).TShape().get();
+            if (!seenFaceTShapes.insert(facePtr).second)
+            {
+              hasSharedFacesAcrossDefs = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    collectedNodes.push_back(std::move(collected));
+  }
+
+  // Phase 2a: Run BRepCheck_Analyzer (parallel) and VolumeProperties across unique Part tasks.
+  std::vector<PartAnalysisSummary> taskResults(analysisTasks.size());
+  if (analysisTasks.size() > 1)
+  {
+    OSD_Parallel::For(0, static_cast<int>(analysisTasks.size()), [&](int tIdx) {
+      const auto& cn = collectedNodes[analysisTasks[static_cast<std::size_t>(tIdx)].nodeIndex];
+      taskResults[static_cast<std::size_t>(tIdx)] = analyzePartShape(cn.shape, cn.topo);
+    });
+  }
+  else if (analysisTasks.size() == 1)
+  {
+    const auto& cn = collectedNodes[analysisTasks[0].nodeIndex];
+    taskResults[0] = analyzePartShape(cn.shape, cn.topo);
+  }
+
+  // Phase 2b: Pre-tessellate unique Part definitions in parallel off the UI thread.
+  BRepMesh_IncrementalMesh::SetParallelDefault(true);
+  if (!hasSharedFacesAcrossDefs && uniqueTessellationDefs.size() > 1)
+  {
+    OSD_Parallel::For(0, static_cast<int>(uniqueTessellationDefs.size()), [&](int idx) {
+      preTessellateShape(uniqueTessellationDefs[static_cast<std::size_t>(idx)]);
+    });
+  }
+  else
+  {
+    for (const auto& defShape : uniqueTessellationDefs)
+    {
+      preTessellateShape(defShape);
+    }
+  }
+
+  // Phase 3: Materialize domain entities and topology index in deterministic traversal order.
+  std::vector<XcafNodeRecord> xcafNodes;
+  xcafNodes.reserve(collectedNodes.size());
+  domainDocument.xcafLabels.reserve(collectedNodes.size());
+
+  for (auto& cn : collectedNodes)
+  {
+    const PartAnalysisSummary* analysisPtr = nullptr;
+    if (!cn.isAssembly && cn.shapeNotNull && cn.analysisTaskIndex < taskResults.size())
+    {
+      analysisPtr = &taskResults[cn.analysisTaskIndex];
+      cn.entity.valid = analysisPtr->partValid;
+      cn.entity.volume = analysisPtr->partVolume;
+    }
+
+    const std::size_t entityIdx = domainDocument.entities.size();
+    domainDocument.entities.push_back(cn.entity);
+
+    xcafNodes.push_back({entityIdx, cn.parentRecIdx, cn.isAssembly, cn.shapeNotNull, false, true,
+      cn.isAssembly ? cn.shape : TopoDS_Shape{}});
+
+    domainDocument.xcafLabels.push_back(std::move(cn.binding));
+
+    if (!cn.isAssembly && cn.shapeNotNull && analysisPtr != nullptr)
+    {
+      domainDocument.solidCount += cn.entity.solidCount;
+      domainDocument.shellCount += static_cast<std::size_t>(cn.topo.shells.Extent());
+      domainDocument.faceCount += cn.entity.faceCount;
+      domainDocument.wireCount += static_cast<std::size_t>(cn.topo.wires.Extent());
+      domainDocument.edgeCount += cn.entity.edgeCount;
+      domainDocument.vertexCount += cn.entity.vertexCount;
       appendTopologyEntities(
-        domainDocument, entity, topo, *analysisPtr, prepared->topologyShapes);
+        domainDocument, cn.entity, cn.topo, *analysisPtr, prepared->topologyShapes);
 
       OccShapeRecord record;
-      record.id = entity.id;
-      record.shape = shape;
+      record.id = cn.entity.id;
+      record.shape = cn.shape;
       record.color = Quantity_Color(
-        entity.color.red, entity.color.green, entity.color.blue, Quantity_TOC_sRGB);
+        cn.entity.color.red, cn.entity.color.green, cn.entity.color.blue, Quantity_TOC_sRGB);
       prepared->records.push_back(std::move(record));
     }
   }

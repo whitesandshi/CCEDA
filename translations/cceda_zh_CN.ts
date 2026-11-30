@@ -184,6 +184,31 @@
         <translation>已保存的网格质量着色设置无效。</translation>
     </message>
     <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="156"/>
+        <source>The local mesh sizing constraints are invalid or exceed limits.</source>
+        <translation>局部网格尺寸约束无效或超出限制。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="233"/>
+        <source>The local mesh sizing constraints do not match the project geometry.</source>
+        <translation>局部网格尺寸约束与项目几何不匹配。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="338"/>
+        <source>The stored local mesh sizing constraints could not be read.</source>
+        <translation>无法读取已保存的局部网格尺寸约束。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="341"/>
+        <source>The stored local mesh sizing constraints are invalid.</source>
+        <translation>已保存的局部网格尺寸约束无效。</translation>
+    </message>
+    <message>
+        <location filename="../src/persistence/ProjectPackage.cpp" line="399"/>
+        <source>The stored local mesh sizing constraints do not match the project geometry.</source>
+        <translation>已保存的局部网格尺寸约束与项目几何不匹配。</translation>
+    </message>
+    <message>
         <location filename="../src/persistence/ProjectPackage.cpp" line="966"/>
         <source>The stored geometry validation report is invalid.</source>
         <translation>已保存的几何验证报告无效。</translation>
@@ -1691,6 +1716,11 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <source>Meshing cancelled before skipping blocked solids</source>
         <translation>在跳过被阻止的实体之前已取消网格划分</translation>
     </message>
+    <message>
+        <location filename="../src/ui/MainWindowHealing.cpp" line="292"/>
+        <source>Local sizing constraints remapped: %1 retained, %2 dropped after geometry change</source>
+        <translation>几何变更后已重映射局部尺寸约束：保留 %1 项，移除 %2 项</translation>
+    </message>
 </context>
 <context>
     <name>cceda::ui::MeshingTaskPanel</name>
@@ -2236,6 +2266,136 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <location filename="../src/ui/MeshingTaskPanelPresentation.cpp" line="262"/>
         <source>%1 s / %2 MiB</source>
         <translation>%1 秒 / %2 MiB</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="21"/>
+        <source>Face</source>
+        <translation>面</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="22"/>
+        <source>Solid</source>
+        <translation>实体</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="31"/>
+        <source>Local Sizing (0)</source>
+        <translation>局部尺寸 (0)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="32"/>
+        <source>Local mesh sizing constraints</source>
+        <translation>局部网格尺寸约束</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="47"/>
+        <source>Select a Solid or Face in the model tree or 3D view</source>
+        <translation>请在模型树或三维视图中选择实体或面</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="51"/>
+        <source>Target size:</source>
+        <translation>目标尺寸：</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="54"/>
+        <source>Local target mesh size</source>
+        <translation>局部目标网格尺寸</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="63"/>
+        <source>Transition:</source>
+        <translation>过渡距离：</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="66"/>
+        <source>Local sizing transition distance</source>
+        <translation>局部尺寸过渡距离</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="71"/>
+        <source>Direct</source>
+        <translation>直接应用</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="76"/>
+        <source>Add / Update</source>
+        <translation>添加 / 更新</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="78"/>
+        <source>Add or update local sizing constraint</source>
+        <translation>添加或更新局部尺寸约束</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="80"/>
+        <source>Remove</source>
+        <translation>移除</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="82"/>
+        <source>Remove selected local sizing constraint</source>
+        <translation>移除选中的局部尺寸约束</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="84"/>
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="86"/>
+        <source>Clear all local sizing constraints</source>
+        <translation>清空所有局部尺寸约束</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="100"/>
+        <source>Local mesh sizing constraints table</source>
+        <translation>局部网格尺寸约束表</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="102"/>
+        <source>Active</source>
+        <translation>启用</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="102"/>
+        <source>Target</source>
+        <translation>目标</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="102"/>
+        <source>Target Size</source>
+        <translation>目标尺寸</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="102"/>
+        <source>Transition</source>
+        <translation>过渡距离</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="175"/>
+        <source>%1: %2</source>
+        <translation>%1：%2</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="230"/>
+        <source>Local Sizing (%1)</source>
+        <translation>局部尺寸 (%1)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="250"/>
+        <source>%1 mm</source>
+        <translation>%1 mm</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="295"/>
+        <source>Check local mesh size settings</source>
+        <translation>请检查局部网格尺寸设置</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MeshingTaskPanelConstraints.cpp" line="313"/>
+        <source>Maximum local sizing constraint limit reached</source>
+        <translation>已达到局部尺寸约束数量上限</translation>
     </message>
 </context>
 <context>

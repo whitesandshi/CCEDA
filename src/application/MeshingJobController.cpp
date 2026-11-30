@@ -1,5 +1,6 @@
 #include "application/MeshingJobController.h"
 #include "application/MeshingJobControllerInternal.h"
+#include "meshing/MeshConstraintProtocol.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -33,7 +34,8 @@ bool isSha256(const QString& digest)
 bool hasValidSettings(const MeshingJobSubmission& submission)
 {
   return domain::isValidMeshGenerationSettings(submission.settings)
-    && domain::isValidMeshGenerationMode(submission.mode);
+    && domain::isValidMeshGenerationMode(submission.mode)
+    && domain::isValidMeshConstraintList(submission.localConstraints);
 }
 
 domain::MeshGenerationAlgorithm fallbackAlgorithm(
@@ -137,6 +139,8 @@ public:
     detail::ActiveJob active;
     active.isOptimization = false;
     active.submission = submission;
+    active.submission.localConstraints =
+      domain::canonicalizeMeshConstraints(active.submission.localConstraints);
     active.sourceGeometryRevision = revision;
     active_ = std::move(active);
     jobTimer_.start();
@@ -449,6 +453,7 @@ private:
       active_->attemptResourceLimits,
       configuration_.maximumGeometryBytes,
       active_->submission.mode,
+      active_->submission.localConstraints,
     };
     preparationWatcher_.setFuture(
       QtConcurrent::run([request] {
@@ -502,6 +507,11 @@ private:
         : meshing::GmshWorkerJobKind::Generate,
       active_->isOptimization && active_->preOptimizationMesh
         ? active_->preOptimizationMesh->meshRevision : 0,
+      (!active_->isOptimization && !active_->submission.localConstraints.empty())
+        ? static_cast<std::uint64_t>(active_->submission.localConstraints.size()) : 0,
+      (!active_->isOptimization && !active_->submission.localConstraints.empty())
+        ? meshing::meshConstraintsProtocolSha256(active_->submission.localConstraints)
+        : QString{},
     });
     if (startFailure)
     {
@@ -814,6 +824,7 @@ private:
       worker.effectiveResourceLimits,
       quality,
       active_->attemptNumber,
+      active_->submission.localConstraints,
     };
     state_ = State::Idle;
     active_.reset();

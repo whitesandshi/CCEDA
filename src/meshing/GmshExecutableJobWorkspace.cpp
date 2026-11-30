@@ -1,5 +1,6 @@
 #include "meshing/GmshExecutableJobWorkspace.h"
 #include "meshing/GeometryMap.h"
+#include "meshing/MeshConstraintProtocol.h"
 
 #include <QByteArrayView>
 #include <QCryptographicHash>
@@ -200,6 +201,7 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
     || request.maximumSnapshotBytes == 0
     || !domain::isValidMeshGenerationSettings(request.settings)
     || !domain::isValidMeshingResourceLimits(request.resourceLimits)
+    || !domain::isValidMeshConstraintList(request.localConstraints)
     || (workspaceInfo.exists()
       && (!workspaceInfo.isDir() || workspaceInfo.isSymbolicLink())))
   {
@@ -285,7 +287,7 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
   }
 
   const QString requestPath = root.filePath("request.json");
-  const QJsonObject requestJson{
+  QJsonObject requestJson{
     {"protocol", QJsonObject{{"major", ProtocolMajor}, {"minor", ProtocolMinor}}},
     {"jobId", request.jobId},
     {"sourceGeometryRevision", static_cast<qint64>(request.sourceGeometryRevision)},
@@ -322,6 +324,12 @@ GmshJobWorkspaceResult prepareGmshSnapshotJobWorkspace(
         static_cast<qint64>(request.resourceLimits.maximumWorkingSetBytes)},
     }},
   };
+  if (!request.localConstraints.empty())
+  {
+    requestJson.insert(
+      "localConstraints",
+      serializeMeshConstraintsArray(request.localConstraints));
+  }
   const QByteArray requestBytes =
     QJsonDocument(requestJson).toJson(QJsonDocument::Indented);
   QSaveFile requestOutput(requestPath);

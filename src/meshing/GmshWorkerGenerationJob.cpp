@@ -1,6 +1,7 @@
 #include "meshing/GmshWorkerInternal.h"
 
 #include "meshing/MeshBinaryCodec.h"
+#include "meshing/MeshConstraintProtocol.h"
 #include "meshing/MeshQualityJson.h"
 
 #include <gmsh.h>
@@ -11,6 +12,7 @@
 #include <QJsonArray>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,12 +22,36 @@ namespace cceda::meshing::worker
 {
 namespace
 {
-struct MappedRegion
+using MappedRegion = MappedRegionInfo;
+
+double computeModelDiagonalMm(const GeometryMap& map) noexcept
 {
-  const GeometryMapRegion* region = nullptr;
-  std::vector<int> volumeTags;
-  std::vector<int> surfaceTags;
-};
+  if (map.regions.empty())
+  {
+    return 0.0;
+  }
+  double minX = std::numeric_limits<double>::infinity();
+  double minY = std::numeric_limits<double>::infinity();
+  double minZ = std::numeric_limits<double>::infinity();
+  double maxX = -std::numeric_limits<double>::infinity();
+  double maxY = -std::numeric_limits<double>::infinity();
+  double maxZ = -std::numeric_limits<double>::infinity();
+  for (const auto& region : map.regions)
+  {
+    const auto& b = region.brepBoundsMm;
+    minX = std::min(minX, b[0]);
+    minY = std::min(minY, b[1]);
+    minZ = std::min(minZ, b[2]);
+    maxX = std::max(maxX, b[3]);
+    maxY = std::max(maxY, b[4]);
+    maxZ = std::max(maxZ, b[5]);
+  }
+  const double dx = maxX - minX;
+  const double dy = maxY - minY;
+  const double dz = maxZ - minZ;
+  const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+  return std::isfinite(diag) ? diag : 0.0;
+}
 } // namespace
 
 int runGenerationJob(
@@ -39,12 +65,22 @@ int runGenerationJob(
   QString error;
   if (!hasOnlyKeys(requestObject,
       {"protocol", "jobId", "sourceGeometryRevision", "geometry", "output",
-        "settings", "resourceLimits"})
+        "settings", "resourceLimits", "localConstraints"})
     || requestObject.value("jobId").toString() != jobId
     || requestObject.value("protocol").toObject().value("major").toInt(-1) != ProtocolMajor)
   {
     return fail(jobId, "MESH_INPUT_INVALID", "initializing",
       "request contains unknown fields or mismatched identity");
+  }
+
+  std::vector<domain::MeshConstraint> localConstraints;
+  if (requestObject.contains("localConstraints"))
+  {
+    if (!parseMeshConstraintsArray(
+        requestObject.value("localConstraints"), localConstraints, error))
+    {
+      return fail(jobId, "MESH_INPUT_INVALID", "initializing", error);
+    }
   }
 
   const qint64 geometryRevision = requestObject.value("sourceGeometryRevision").toInteger(-1);
@@ -434,6 +470,15 @@ int runGenerationJob(
     }
   }
 
+  std::vector<ResolvedLocalSizeConstraint> resolvedLocalConstraints;
+  if (!resolveLocalSizeConstraints(
+      localConstraints, mappedRegions, surfaceTagToFaceId,
+      resolvedLocalConstraints, error))
+  {
+    return fail(jobId, "MESH_INPUT_INVALID", "preparing-topology", error);
+  }
+  const double modelDiagonalMm = computeModelDiagonalMm(parsedGeometryMap);
+
   applyMeshGenerationOptions(effectiveSettings);
 
   domain::MeshModel neutralMesh;
@@ -535,9 +580,22 @@ int runGenerationJob(
 
           gmsh::vectorpair solidVolumes;
           solidVolumes.reserve(mapped.volumeTags.size());
+          std::unordered_set<int> visibleVolumes;
+          visibleVolumes.reserve(mapped.volumeTags.size());
           for (const int vTag : mapped.volumeTags)
           {
             solidVolumes.emplace_back(3, vTag);
+            visibleVolumes.insert(vTag);
+          }
+          std::unordered_set<int> visibleSurfaces(
+            mapped.surfaceTags.begin(), mapped.surfaceTags.end());
+          if (!applyLocalSizeFields(
+              resolvedLocalConstraints, effectiveSettings, modelDiagonalMm,
+              &visibleVolumes, &visibleSurfaces, workError))
+          {
+            drainGmshLogger(diagnosticLog);
+            gmsh::logger::stop();
+            return false;
           }
           gmsh::model::setVisibility(solidVolumes, 1, /*recursive=*/true);
 
@@ -694,6 +752,14 @@ int runGenerationJob(
     const auto conformalRun = guard.runMonitored(
       "generating-volume", 35, [&](QString& workError) -> bool {
         gmsh::logger::start();
+        if (!applyLocalSizeFields(
+            resolvedLocalConstraints, effectiveSettings, modelDiagonalMm,
+            nullptr, nullptr, workError))
+        {
+          drainGmshLogger(diagnosticLog);
+          gmsh::logger::stop();
+          return false;
+        }
         gmsh::model::mesh::generate(3);
 
         GmshNodeCoordinateLookup nodeLookup;
@@ -950,6 +1016,12 @@ int runGenerationJob(
     {"geometryMapResultPath", output.value("geometryMapResultPath").toString()},
     {"geometryMapResultSha256", geometryMapResultHash},
   };
+  if (!localConstraints.empty())
+  {
+    result.insert(
+      "effectiveLocalConstraints",
+      serializeMeshConstraintsArray(localConstraints));
+  }
   if (!writeJsonAtomically(*resultPath, result, error))
   {
     removePublishedArtifacts();
@@ -974,6 +1046,15 @@ int runGenerationJob(
     {"effectiveResourceLimits", effectiveResourceLimitsJson},
     {"statistics", statistics},
   };
+  if (!localConstraints.empty())
+  {
+    successPayload.insert(
+      "localConstraintCount",
+      static_cast<qint64>(localConstraints.size()));
+    successPayload.insert(
+      "localConstraintsSha256",
+      meshConstraintsProtocolSha256(localConstraints));
+  }
   sendMessage("result", jobId, successPayload);
   return 0;
 }

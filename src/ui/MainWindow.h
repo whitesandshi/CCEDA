@@ -192,6 +192,8 @@ private:
   domain::MeshJobKind pendingMeshJobKind_ = domain::MeshJobKind::Generate;
   std::optional<persistence::StoredMeshSettings> pendingMeshSettings_;
   std::optional<persistence::StoredMeshSettings> committedMeshSettings_;
+  std::optional<std::vector<domain::MeshConstraint>> pendingMeshConstraints_;
+  std::optional<std::vector<domain::MeshConstraint>> committedMeshConstraints_;
   domain::MeshTaskHistory meshTaskHistory_;
   QString lastMeshingStage_;
   std::shared_ptr<const application::AcceptedMeshQuality> acceptedQuality_;

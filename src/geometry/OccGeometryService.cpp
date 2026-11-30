@@ -151,6 +151,11 @@ domain::GeometryDocument OccGeometryService::currentDocument() const
   return repository_->domainDocument();
 }
 
+std::shared_ptr<const domain::GeometryDocument> OccGeometryService::currentDocumentShared() const
+{
+  return repository_->domainDocumentPtr();
+}
+
 std::string OccGeometryService::writerVersion() const
 {
   return OCC_VERSION_STRING_EXT;
@@ -174,9 +179,9 @@ std::optional<domain::GeometryDocument> OccGeometryService::writeXcaf(domain::Ge
     writer.SetStoreStatus(PCDM_SS_OK);
     writer.Write(snapshot.xcaf, stream, Message_ProgressRange());
     stream.close();
-    if (writer.GetStoreStatus() == PCDM_SS_OK && stream.good())
+    if (writer.GetStoreStatus() == PCDM_SS_OK && stream.good() && snapshot.document)
     {
-      return std::move(snapshot.document);
+      return *snapshot.document;
     }
   }
   catch (const Standard_Failure&)
@@ -228,7 +233,7 @@ void OccGeometryService::activate(std::shared_ptr<PreparedProjectGeometry> prepa
   if (geometry)
   {
     repository_->replace(geometry->xcaf, std::move(geometry->document),
-      std::move(geometry->records), std::move(geometry->topologyShapes));
+      std::move(geometry->records), std::move(geometry->topologyShapes), true);
   }
 }
 

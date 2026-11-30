@@ -1,4 +1,5 @@
 #include "persistence/MeshSettingsJson.h"
+#include "persistence/MeshConstraintsJson.h"
 
 #include <QCryptographicHash>
 #include <QJsonDocument>
@@ -163,5 +164,26 @@ std::string computeMeshSettingsDigest(const StoredMeshSettings& settings)
   }
   return QCryptographicHash::hash(encoded.bytes, QCryptographicHash::Sha256)
     .toHex().toStdString();
+}
+
+std::string computeMeshSettingsDigest(
+  const StoredMeshSettings& settings,
+  const std::vector<domain::MeshConstraint>& localConstraints)
+{
+  if (localConstraints.empty())
+  {
+    return computeMeshSettingsDigest(settings);
+  }
+  const auto encodedSettings = writeMeshSettingsJson(settings);
+  const auto encodedConstraints = writeMeshConstraintsJson(localConstraints);
+  if (!encodedSettings.succeeded() || !encodedConstraints.succeeded())
+  {
+    return {};
+  }
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  hash.addData(QByteArrayView(encodedSettings.bytes));
+  hash.addData(QByteArrayView("\n", 1));
+  hash.addData(QByteArrayView(encodedConstraints.bytes));
+  return hash.result().toHex().toStdString();
 }
 }

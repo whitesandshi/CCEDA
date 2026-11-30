@@ -3,6 +3,7 @@
 #include "application/AcceptedMeshQuality.h"
 #include "domain/GeometryHealing.h"
 #include "domain/GeometryValidation.h"
+#include "domain/MeshConstraint.h"
 #include "domain/MeshTaskHistory.h"
 #include "domain/ProjectState.h"
 #include "geometry/IGeometryHealingService.h"
@@ -54,7 +55,8 @@ public:
     std::vector<geometry::HealingUndoSnapshot> healingSnapshots = {},
     std::optional<domain::GeometryValidationReport> validationReport = std::nullopt,
     domain::MeshTaskHistory taskHistory = {},
-    mesh_quality::MeshQualityColoringSelection qualityColoring = {});
+    mesh_quality::MeshQualityColoringSelection qualityColoring = {},
+    std::vector<domain::MeshConstraint> localConstraints = {});
 
 private:
   friend QString saveProjectPackage(const QString&, const ProjectSaveSnapshot&,
@@ -70,6 +72,7 @@ private:
   std::optional<domain::GeometryValidationReport> validationReport_;
   domain::MeshTaskHistory taskHistory_;
   mesh_quality::MeshQualityColoringSelection qualityColoring_;
+  std::vector<domain::MeshConstraint> localConstraints_;
 };
 
 struct OpenedProject
@@ -86,6 +89,7 @@ struct OpenedProject
   std::optional<domain::GeometryValidationReport> validationReport;
   domain::MeshTaskHistory taskHistory;
   mesh_quality::MeshQualityColoringSelection qualityColoring;
+  std::vector<domain::MeshConstraint> localConstraints;
   QStringList missingOptionalLogs;
   QStringList damagedUndoSnapshots;
 };

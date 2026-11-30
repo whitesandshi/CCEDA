@@ -147,7 +147,14 @@ Backend settings:
 - backend settings schema version.
 - typed, validated values; never arbitrary command-line text.
 
-A `MeshConstraint` extension point MAY exist, but first-release projects MUST NOT create local constraints.
+Local sizing constraints (`MeshConstraint`):
+
+- `targetKind`: `Solid` or `Face`.
+- `targetGeometryId`: stable `GeometryId` of the target Solid or Face in the current geometry revision (at most 1,000 constraints; no duplicate `(targetKind, targetGeometryId)` pairs).
+- `targetSizeMm`: strictly positive finite millimeter size `<= MaximumMeshSizeMm`.
+- `transitionDistanceMm`: finite non-negative millimeter gradation distance (`0` applies direct entity sizing without an extended distance-threshold ramp).
+- `enabled`: boolean flag allowing users to toggle a constraint without deleting it.
+- Across committed geometry healing or undo/redo, `remapMeshConstraints` performs best-effort remapping via `IdMappingSummary`, retaining the finer size on target collisions and reporting dropped unmapped targets.
 
 ### 7.1 Export Settings
 

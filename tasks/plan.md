@@ -395,6 +395,14 @@ The following phases address immediate debugging ergonomics, million-element mem
 
 - [x] Split oversized implementation files (`GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, `ProjectPackage.cpp`) into focused internal modules (protocol framing, job state machine, artifact verification, archive resource codecs) with zero behavior regression across all CTest targets.
 
+### Phase 45: Local Mesh Sizing (`MeshConstraint`)
+
+- [x] Define dependency-free `domain::MeshConstraint` (`Solid`/`Face` target kind, target size, transition distance, enabled toggle, canonical ordering, bounded list validation, and `remapMeshConstraints` across geometry healing) with unit tests (`domain.mesh_constraint`).
+- [x] Add strict bounded `MeshConstraintsJson` (`cceda.mesh-constraints/0.1`, 512 KiB budget, duplicate-key rejection) and persist optional `mesh/constraints.json` in `ProjectPackage` with geometry-target validation and combined settings-digest support (`persistence.mesh_constraints_json`, `persistence.project_package`).
+- [x] Seal `localConstraints` through `MeshConstraintProtocol`, `GmshExecutableJobWorkspace`, `GmshWorkerClient` (constant-size count + SHA-256 summary), `MeshingJobController`, and `MeshingArtifactVerifier`.
+- [x] Implement deterministic Gmsh SDK local size fields (`GmshWorkerSizeFields.cpp`: `Constant` + optional `Distance`/`Threshold` combined under a `Min` background field, covering `IndependentSolids` per-Solid isolation and `ConformalMultiRegion` fragments/imprinted faces, failing closed on unknown targets) and verify with real Gmsh integration tests (`application.meshing_job_controller`).
+- [x] Add collapsible Local Sizing UI in `MeshingTaskPanelConstraints.cpp` synchronized with model tree / 3D selection, settings-mismatch markers, project Save/Open, geometry-healing remapping, and Simplified Chinese translations (`ui.meshing_task_panel`, `ui.i18n`).
+
 ## Future Expansion Considerations (Mid- to Long-Term)
 
 Capabilities below are intentionally deferred beyond the short-term engineering backlog and tracked as strategic extensions (see [`docs/roadmap.md`](../docs/roadmap.md)):

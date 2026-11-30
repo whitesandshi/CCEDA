@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 
 #include <algorithm>
+#include <cstdint>
 #include <utility>
 
 namespace cceda::ui
@@ -39,6 +40,17 @@ QString geometryKindName(domain::GeometryKind kind)
     return translateMainWindow("Geometry");
   }
 }
+
+std::uint64_t hashStringView(std::string_view text) noexcept
+{
+  std::uint64_t h = 14695981039346656037ULL;
+  for (unsigned char ch : text)
+  {
+    h ^= static_cast<std::uint64_t>(ch);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
 }
 
 GeometryTreeModel::GeometryTreeModel(QObject* parent, int fetchBatchSize)
@@ -47,70 +59,173 @@ GeometryTreeModel::GeometryTreeModel(QObject* parent, int fetchBatchSize)
 {
 }
 
+std::size_t GeometryTreeModel::nodeCount() const noexcept
+{
+  return document_ ? document_->entities.size() : 0;
+}
+
+int GeometryTreeModel::childCountOf(int nodeIndex) const noexcept
+{
+  const auto idx = static_cast<std::size_t>(nodeIndex);
+  return childOffset_[idx + 1] - childOffset_[idx];
+}
+
+int GeometryTreeModel::childAt(int parentNodeIndex, int row) const noexcept
+{
+  const auto offset = static_cast<std::size_t>(
+    childOffset_[static_cast<std::size_t>(parentNodeIndex)] + row);
+  return childIndices_[offset];
+}
+
+int GeometryTreeModel::findNodeIndexById(std::string_view geometryId) const noexcept
+{
+  if (!document_ || idHashSlots_.empty() || geometryId.empty())
+  {
+    return -1;
+  }
+  const auto& entities = document_->entities;
+  std::size_t slot = static_cast<std::size_t>(hashStringView(geometryId)) & idHashMask_;
+  while (true)
+  {
+    const int candidate = idHashSlots_[slot];
+    if (candidate < 0)
+    {
+      return -1;
+    }
+    if (entities[static_cast<std::size_t>(candidate)].id == geometryId)
+    {
+      return candidate;
+    }
+    slot = (slot + 1) & idHashMask_;
+  }
+}
+
 void GeometryTreeModel::setDocument(const domain::GeometryDocument& document)
 {
+  setDocument(std::make_shared<const domain::GeometryDocument>(document));
+}
+
+void GeometryTreeModel::setDocument(std::shared_ptr<const domain::GeometryDocument> document)
+{
   beginResetModel();
-  nodes_.clear();
+  document_ = std::move(document);
+  parentNode_.clear();
+  rowInParent_.clear();
+  childOffset_.clear();
+  childIndices_.clear();
+  loadedChildCount_.clear();
   rootChildren_.clear();
-  nodeIndexById_.clear();
+  idHashSlots_.clear();
+  idHashMask_ = 0;
 
-  const std::size_t count = document.entities.size();
-  nodes_.reserve(count);
-  nodeIndexById_.reserve(count);
-
-  for (std::size_t i = 0; i < count; ++i)
+  const std::size_t count = nodeCount();
+  if (count == 0)
   {
-    const domain::GeometryEntity& entity = document.entities[i];
-    TreeNode node;
-    node.entityIndex = static_cast<int>(i);
-    node.id = entity.id;
-    node.name = entity.name;
-    node.kind = entity.kind;
-    node.faceCount = entity.faceCount;
-    node.edgeCount = entity.edgeCount;
-    const int nodeIdx = static_cast<int>(nodes_.size());
-    nodes_.push_back(std::move(node));
-    nodeIndexById_.emplace(nodes_.back().id, nodeIdx);
+    endResetModel();
+    return;
   }
 
+  const auto& entities = document_->entities;
+
+  // Build flat power-of-two open-addressed index (zero string copies or node allocations).
+  std::size_t tableCapacity = 16;
+  while (tableCapacity < count * 2)
+  {
+    tableCapacity <<= 1;
+  }
+  idHashSlots_.assign(tableCapacity, -1);
+  idHashMask_ = tableCapacity - 1;
+
   for (std::size_t i = 0; i < count; ++i)
   {
-    const domain::GeometryEntity& entity = document.entities[i];
-    const int nodeIdx = static_cast<int>(i);
-    int parentIdx = -1;
-    if (!entity.parentId.empty())
+    const std::string_view id = entities[i].id;
+    std::size_t slot = static_cast<std::size_t>(hashStringView(id)) & idHashMask_;
+    while (idHashSlots_[slot] >= 0)
     {
-      const auto it = nodeIndexById_.find(entity.parentId);
-      if (it != nodeIndexById_.end() && it->second != nodeIdx)
+      if (entities[static_cast<std::size_t>(idHashSlots_[slot])].id == id)
       {
-        parentIdx = it->second;
+        break;
+      }
+      slot = (slot + 1) & idHashMask_;
+    }
+    if (idHashSlots_[slot] < 0)
+    {
+      idHashSlots_[slot] = static_cast<int>(i);
+    }
+  }
+
+  // Pass 1: resolve parent index and count direct children per node.
+  parentNode_.assign(count, -1);
+  rowInParent_.assign(count, 0);
+  std::vector<int> childCounts(count, 0);
+  std::size_t totalNonRoot = 0;
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const int nodeIdx = static_cast<int>(i);
+    const std::string_view parentId = entities[i].parentId;
+    int parentIdx = -1;
+    if (!parentId.empty())
+    {
+      const int found = findNodeIndexById(parentId);
+      if (found >= 0 && found != nodeIdx)
+      {
+        parentIdx = found;
       }
     }
-
-    nodes_[static_cast<std::size_t>(nodeIdx)].parentNodeIndex = parentIdx;
+    parentNode_[i] = parentIdx;
     if (parentIdx >= 0)
     {
-      auto& siblings = nodes_[static_cast<std::size_t>(parentIdx)].children;
-      nodes_[static_cast<std::size_t>(nodeIdx)].rowInParent = static_cast<int>(siblings.size());
-      siblings.push_back(nodeIdx);
+      ++childCounts[static_cast<std::size_t>(parentIdx)];
+      ++totalNonRoot;
     }
     else
     {
-      nodes_[static_cast<std::size_t>(nodeIdx)].rowInParent =
-        static_cast<int>(rootChildren_.size());
+      rowInParent_[i] = static_cast<int>(rootChildren_.size());
       rootChildren_.push_back(nodeIdx);
     }
   }
 
+  // Pass 2: build CSR child adjacency arrays in one contiguous allocation.
+  childOffset_.resize(count + 1);
+  int runningOffset = 0;
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    childOffset_[i] = runningOffset;
+    runningOffset += childCounts[i];
+  }
+  childOffset_[count] = runningOffset;
+
+  childIndices_.resize(totalNonRoot);
+  std::fill(childCounts.begin(), childCounts.end(), 0);
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const int parentIdx = parentNode_[i];
+    if (parentIdx >= 0)
+    {
+      const auto p = static_cast<std::size_t>(parentIdx);
+      const int localRow = childCounts[p]++;
+      rowInParent_[i] = localRow;
+      childIndices_[static_cast<std::size_t>(childOffset_[p] + localRow)] = static_cast<int>(i);
+    }
+  }
+
+  loadedChildCount_.assign(count, 0);
   endResetModel();
 }
 
 void GeometryTreeModel::clear()
 {
   beginResetModel();
-  nodes_.clear();
+  document_.reset();
+  parentNode_.clear();
+  rowInParent_.clear();
+  childOffset_.clear();
+  childIndices_.clear();
+  loadedChildCount_.clear();
   rootChildren_.clear();
-  nodeIndexById_.clear();
+  idHashSlots_.clear();
+  idHashMask_ = 0;
   endResetModel();
 }
 
@@ -121,12 +236,13 @@ int GeometryTreeModel::nodeIndexFromModelIndex(const QModelIndex& index) const
     return -1;
   }
   const auto id = static_cast<std::size_t>(index.internalId());
-  return id < nodes_.size() ? static_cast<int>(id) : -1;
+  return id < nodeCount() ? static_cast<int>(id) : -1;
 }
 
 QModelIndex GeometryTreeModel::ensureNodeLoaded(int nodeIndex)
 {
-  if (nodeIndex < 0 || static_cast<std::size_t>(nodeIndex) >= nodes_.size())
+  const std::size_t count = nodeCount();
+  if (nodeIndex < 0 || static_cast<std::size_t>(nodeIndex) >= count)
   {
     return {};
   }
@@ -134,14 +250,15 @@ QModelIndex GeometryTreeModel::ensureNodeLoaded(int nodeIndex)
   std::vector<std::pair<int, int>> path;
   int current = nodeIndex;
   std::size_t guard = 0;
-  while (current >= 0 && guard <= nodes_.size())
+  while (current >= 0 && guard <= count)
   {
-    const TreeNode& node = nodes_[static_cast<std::size_t>(current)];
-    if (node.parentNodeIndex >= 0)
+    const auto curIdx = static_cast<std::size_t>(current);
+    const int parentIdx = parentNode_[curIdx];
+    if (parentIdx >= 0)
     {
-      path.emplace_back(node.parentNodeIndex, node.rowInParent);
+      path.emplace_back(parentIdx, rowInParent_[curIdx]);
     }
-    current = node.parentNodeIndex;
+    current = parentIdx;
     ++guard;
   }
   if (current >= 0)
@@ -153,22 +270,22 @@ QModelIndex GeometryTreeModel::ensureNodeLoaded(int nodeIndex)
   {
     const int parentIdx = it->first;
     const int childRow = it->second;
-    TreeNode& parentNode = nodes_[static_cast<std::size_t>(parentIdx)];
-    if (childRow >= parentNode.loadedChildCount)
+    const auto p = static_cast<std::size_t>(parentIdx);
+    if (childRow >= loadedChildCount_[p])
     {
-      const int total = static_cast<int>(parentNode.children.size());
+      const int total = childCountOf(parentIdx);
       const int targetLoaded = std::min(
-        total, std::max(childRow + 1, parentNode.loadedChildCount + fetchBatchSize_));
+        total, std::max(childRow + 1, loadedChildCount_[p] + fetchBatchSize_));
       const QModelIndex parentModelIndex =
-        createIndex(parentNode.rowInParent, 0, static_cast<quintptr>(parentIdx));
-      beginInsertRows(parentModelIndex, parentNode.loadedChildCount, targetLoaded - 1);
-      parentNode.loadedChildCount = targetLoaded;
+        createIndex(rowInParent_[p], 0, static_cast<quintptr>(parentIdx));
+      beginInsertRows(parentModelIndex, loadedChildCount_[p], targetLoaded - 1);
+      loadedChildCount_[p] = targetLoaded;
       endInsertRows();
     }
   }
 
-  const TreeNode& target = nodes_[static_cast<std::size_t>(nodeIndex)];
-  return createIndex(target.rowInParent, 0, static_cast<quintptr>(nodeIndex));
+  return createIndex(rowInParent_[static_cast<std::size_t>(nodeIndex)], 0,
+                     static_cast<quintptr>(nodeIndex));
 }
 
 QModelIndex GeometryTreeModel::indexForGeometryId(const std::string& geometryId)
@@ -177,12 +294,12 @@ QModelIndex GeometryTreeModel::indexForGeometryId(const std::string& geometryId)
   {
     return {};
   }
-  const auto it = nodeIndexById_.find(geometryId);
-  if (it == nodeIndexById_.end())
+  const int found = findNodeIndexById(geometryId);
+  if (found < 0)
   {
     return {};
   }
-  return ensureNodeLoaded(it->second);
+  return ensureNodeLoaded(found);
 }
 
 QModelIndex GeometryTreeModel::indexForGeometryId(const QString& geometryId)
@@ -209,7 +326,7 @@ int GeometryTreeModel::totalChildCount(const QModelIndex& parent) const
   {
     return 0;
   }
-  return static_cast<int>(nodes_[static_cast<std::size_t>(parentIdx)].children.size());
+  return childCountOf(parentIdx);
 }
 
 QModelIndex GeometryTreeModel::index(int row, int column, const QModelIndex& parent) const
@@ -236,13 +353,12 @@ QModelIndex GeometryTreeModel::index(int row, int column, const QModelIndex& par
   {
     return {};
   }
-  const TreeNode& parentNode = nodes_[static_cast<std::size_t>(parentIdx)];
-  if (row >= parentNode.loadedChildCount
-      || static_cast<std::size_t>(row) >= parentNode.children.size())
+  const auto p = static_cast<std::size_t>(parentIdx);
+  if (row >= loadedChildCount_[p] || row >= childCountOf(parentIdx))
   {
     return {};
   }
-  const int childIdx = parentNode.children[static_cast<std::size_t>(row)];
+  const int childIdx = childAt(parentIdx, row);
   return createIndex(row, column, static_cast<quintptr>(childIdx));
 }
 
@@ -253,13 +369,13 @@ QModelIndex GeometryTreeModel::parent(const QModelIndex& child) const
   {
     return {};
   }
-  const int parentIdx = nodes_[static_cast<std::size_t>(childIdx)].parentNodeIndex;
-  if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= nodes_.size())
+  const int parentIdx = parentNode_[static_cast<std::size_t>(childIdx)];
+  if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= nodeCount())
   {
     return {};
   }
   return createIndex(
-    nodes_[static_cast<std::size_t>(parentIdx)].rowInParent, 0, static_cast<quintptr>(parentIdx));
+    rowInParent_[static_cast<std::size_t>(parentIdx)], 0, static_cast<quintptr>(parentIdx));
 }
 
 int GeometryTreeModel::rowCount(const QModelIndex& parent) const
@@ -277,7 +393,7 @@ int GeometryTreeModel::rowCount(const QModelIndex& parent) const
   {
     return 0;
   }
-  return nodes_[static_cast<std::size_t>(parentIdx)].loadedChildCount;
+  return loadedChildCount_[static_cast<std::size_t>(parentIdx)];
 }
 
 int GeometryTreeModel::columnCount(const QModelIndex&) const
@@ -300,7 +416,7 @@ bool GeometryTreeModel::hasChildren(const QModelIndex& parent) const
   {
     return false;
   }
-  return !nodes_[static_cast<std::size_t>(parentIdx)].children.empty();
+  return childCountOf(parentIdx) > 0;
 }
 
 bool GeometryTreeModel::canFetchMore(const QModelIndex& parent) const
@@ -314,8 +430,7 @@ bool GeometryTreeModel::canFetchMore(const QModelIndex& parent) const
   {
     return false;
   }
-  const TreeNode& node = nodes_[static_cast<std::size_t>(parentIdx)];
-  return node.loadedChildCount < static_cast<int>(node.children.size());
+  return loadedChildCount_[static_cast<std::size_t>(parentIdx)] < childCountOf(parentIdx);
 }
 
 void GeometryTreeModel::fetchMore(const QModelIndex& parent)
@@ -329,39 +444,39 @@ void GeometryTreeModel::fetchMore(const QModelIndex& parent)
   {
     return;
   }
-  TreeNode& node = nodes_[static_cast<std::size_t>(parentIdx)];
-  const int total = static_cast<int>(node.children.size());
-  if (node.loadedChildCount >= total)
+  const auto p = static_cast<std::size_t>(parentIdx);
+  const int total = childCountOf(parentIdx);
+  if (loadedChildCount_[p] >= total)
   {
     return;
   }
-  const int toFetch = std::min(fetchBatchSize_, total - node.loadedChildCount);
-  const int first = node.loadedChildCount;
+  const int toFetch = std::min(fetchBatchSize_, total - loadedChildCount_[p]);
+  const int first = loadedChildCount_[p];
   const int last = first + toFetch - 1;
   beginInsertRows(parent, first, last);
-  node.loadedChildCount += toFetch;
+  loadedChildCount_[p] += toFetch;
   endInsertRows();
 }
 
 QVariant GeometryTreeModel::data(const QModelIndex& index, int role) const
 {
   const int nodeIdx = nodeIndexFromModelIndex(index);
-  if (nodeIdx < 0)
+  if (nodeIdx < 0 || !document_)
   {
     return {};
   }
-  const TreeNode& node = nodes_[static_cast<std::size_t>(nodeIdx)];
+  const domain::GeometryEntity& entity = document_->entities[static_cast<std::size_t>(nodeIdx)];
 
   if (role == Qt::DisplayRole)
   {
     switch (index.column())
     {
     case 0:
-      return QString::fromUtf8(node.name.c_str());
+      return QString::fromUtf8(entity.name.c_str());
     case 1:
-      return geometryKindName(node.kind);
+      return geometryKindName(entity.kind);
     case 2:
-      return translateMainWindow("%1 F / %2 E").arg(node.faceCount).arg(node.edgeCount);
+      return translateMainWindow("%1 F / %2 E").arg(entity.faceCount).arg(entity.edgeCount);
     default:
       return {};
     }
@@ -370,11 +485,11 @@ QVariant GeometryTreeModel::data(const QModelIndex& index, int role) const
   {
     if (role == EntityIndexRole)
     {
-      return node.entityIndex;
+      return nodeIdx;
     }
     if (role == GeometryIdRole)
     {
-      return QString::fromStdString(node.id);
+      return QString::fromStdString(entity.id);
     }
   }
   return {};

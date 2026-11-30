@@ -1,12 +1,17 @@
 #pragma once
 
 #include "application/MeshingJobController.h"
+#include "domain/MeshConstraint.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshTaskHistory.h"
 #include "domain/MeshingResourceLimits.h"
 #include "domain/MeshingRetryPolicy.h"
 
 #include <QWidget>
+
+#include <optional>
+#include <string>
+#include <vector>
 
 class QDoubleSpinBox;
 class QCheckBox;
@@ -17,6 +22,7 @@ class QPushButton;
 class QSpinBox;
 class QTableWidget;
 class QToolButton;
+class QVBoxLayout;
 class QWidget;
 
 namespace cceda::ui
@@ -34,6 +40,11 @@ public:
   void setExportBlocked(bool blocked);
   void setSettingsMismatch(bool mismatched);
   void setTaskHistory(const domain::MeshTaskHistory& history);
+  void setSelectedGeometryTarget(
+    std::optional<domain::MeshConstraintTargetKind> kind,
+    const std::string& geometryId,
+    const QString& displayName);
+  void applyLocalConstraints(const std::vector<domain::MeshConstraint>& constraints);
   void commitSettingsEdits();
   void applySettings(domain::MeshGenerationMode mode,
     const domain::MeshGenerationSettings& settings,
@@ -46,6 +57,7 @@ public:
   [[nodiscard]] domain::MeshGenerationMode mode() const noexcept;
   [[nodiscard]] domain::MeshingResourceLimits resourceLimits() const noexcept;
   [[nodiscard]] domain::MeshingRetryPolicy retryPolicy() const noexcept;
+  [[nodiscard]] std::vector<domain::MeshConstraint> localConstraints() const;
 
   void showPreparing();
   void showOptimizingPreparing();
@@ -62,8 +74,15 @@ signals:
   void optimizeRequested();
   void cancelRequested();
   void settingsChanged();
+  void constraintTargetActivated(const QString& geometryId);
 
 private:
+  void initLocalConstraintsSection(QWidget* parent, QVBoxLayout* parentLayout);
+  void refreshLocalConstraintsTable();
+  void updateLocalConstraintControls();
+  void addOrUpdateSelectedLocalConstraint();
+  void removeSelectedLocalConstraint();
+  void clearLocalConstraints();
   void setBusy(bool busy);
   void updateActionButtons();
   void requestGeneration();
@@ -101,5 +120,19 @@ private:
   QLabel* summary_ = nullptr;
   QToolButton* taskHistoryToggle_ = nullptr;
   QTableWidget* taskHistoryTable_ = nullptr;
+  QToolButton* localConstraintsToggle_ = nullptr;
+  QWidget* localConstraintsPanel_ = nullptr;
+  QLabel* localTargetLabel_ = nullptr;
+  QDoubleSpinBox* localTargetSize_ = nullptr;
+  QDoubleSpinBox* localTransitionDistance_ = nullptr;
+  QPushButton* addLocalConstraintButton_ = nullptr;
+  QPushButton* removeLocalConstraintButton_ = nullptr;
+  QPushButton* clearLocalConstraintButton_ = nullptr;
+  QTableWidget* localConstraintsTable_ = nullptr;
+  std::optional<domain::MeshConstraintTargetKind> selectedTargetKind_;
+  std::string selectedTargetGeometryId_;
+  QString selectedTargetDisplayName_;
+  std::vector<domain::MeshConstraint> localConstraints_;
+  bool updatingConstraintsTable_ = false;
 };
 }

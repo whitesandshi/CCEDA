@@ -22,6 +22,7 @@ inline constexpr auto HistoryPath = "geometry/healing-history.json";
 inline constexpr auto ReportPath = "geometry/report.json";
 inline constexpr auto SnapshotsPrefix = "geometry/snapshots/";
 inline constexpr auto SettingsPath = "mesh/settings.json";
+inline constexpr auto ConstraintsPath = "mesh/constraints.json";
 inline constexpr auto SourcePath = "source/original.step";
 inline constexpr auto XcafPath = "geometry/model.xbf";
 inline constexpr auto MeshPath = "mesh/current.meshbin";

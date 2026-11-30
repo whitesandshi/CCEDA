@@ -447,7 +447,12 @@ domain::IdMappingSummary buildIdMappingSummary(
     }
   }
 
-  for (const auto& entity : oldTopology.document.entities)
+  if (!oldTopology.document || !oldTopology.topologyShapes)
+  {
+    return summary;
+  }
+
+  for (const auto& entity : oldTopology.document->entities)
   {
     if (entity.kind == domain::GeometryKind::Assembly || entity.kind == domain::GeometryKind::Part)
     {
@@ -463,8 +468,8 @@ domain::IdMappingSummary buildIdMappingSummary(
       continue;
     }
 
-    const auto oldShapeIt = oldTopology.topologyShapes.find(entity.id);
-    if (oldShapeIt == oldTopology.topologyShapes.end() || oldShapeIt->second.IsNull())
+    const auto oldShapeIt = oldTopology.topologyShapes->find(entity.id);
+    if (oldShapeIt == oldTopology.topologyShapes->end() || oldShapeIt->second.IsNull())
     {
       summary.unmappedOldIds.push_back(entity.id);
       continue;
@@ -618,10 +623,10 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
 
   std::lock_guard<std::mutex> lock(mutex_);
   const auto xcafSnap = repository_->xcafDocument(plan.targetRevision);
-  if (xcafSnap.document.revision != plan.targetRevision || xcafSnap.xcaf.IsNull())
+  if (!xcafSnap.document || xcafSnap.document->revision != plan.targetRevision || xcafSnap.xcaf.IsNull())
   {
-    const auto currentDoc = repository_->domainDocument();
-    if (currentDoc.revision != plan.targetRevision && currentDoc.revision > 0)
+    const auto currentDoc = repository_->domainDocumentPtr();
+    if (currentDoc && currentDoc->revision != plan.targetRevision && currentDoc->revision > 0)
     {
       return {HealingOperationStatus::RevisionMismatch, std::nullopt, std::nullopt,
         "Geometry revision changed before healing could be committed"};
@@ -657,7 +662,7 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   std::vector<occ::handle<BRepTools_History>> histories;
   for (const auto& action : plan.actions)
   {
-    const auto defLabels = resolveDefinitionLabels(action.targetIds, xcafSnap.document);
+    const auto defLabels = resolveDefinitionLabels(action.targetIds, *xcafSnap.document);
     if (defLabels.empty())
     {
       return {HealingOperationStatus::InvalidPlan, std::nullopt, std::nullopt,
@@ -700,15 +705,15 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
 
   const domain::GeometryRevision nextRev = repository_->nextRevision();
   const auto prepared = describeOccXcafDocument(
-    tempDoc, nextRev, xcafSnap.document.sourceName,
-    xcafSnap.document.sourceLengthUnits, false);
+    tempDoc, nextRev, xcafSnap.document->sourceName,
+    xcafSnap.document->sourceLengthUnits, false);
   if (!prepared)
   {
     return {HealingOperationStatus::RolledBack, std::nullopt, std::nullopt,
       "Healing produced no displayable geometry; rolled back"};
   }
 
-  const auto [beforeValidSolids, beforeTotalSolids] = countValidAndTotalSolids(xcafSnap.document);
+  const auto [beforeValidSolids, beforeTotalSolids] = countValidAndTotalSolids(*xcafSnap.document);
   const auto [afterValidSolids, afterTotalSolids] = countValidAndTotalSolids(prepared->document);
   if (afterValidSolids < beforeValidSolids ||
       (plan.classification == domain::HealingClassification::SafeAutomatic &&
@@ -752,7 +757,8 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
     prepared->xcaf,
     std::move(prepared->document),
     std::move(prepared->records),
-    std::move(prepared->topologyShapes));
+    std::move(prepared->topologyShapes),
+    true);
 
   return {HealingOperationStatus::Succeeded, std::move(operation), std::move(committedDoc), {}};
 }
@@ -805,7 +811,8 @@ HealingUndoRedoResult OccGeometryHealingService::undo(
     prepared->xcaf,
     std::move(prepared->document),
     std::move(prepared->records),
-    std::move(prepared->topologyShapes));
+    std::move(prepared->topologyShapes),
+    true);
   return {HealingOperationStatus::Succeeded, history_.operations[idx], std::move(restoredDoc), {}};
 }
 
@@ -818,12 +825,12 @@ HealingUndoRedoResult OccGeometryHealingService::redo(
     return {HealingOperationStatus::Unavailable};
   }
   std::lock_guard<std::mutex> lock(mutex_);
-  const auto currentDoc = repository_->domainDocument();
-  if (currentDoc.revision == 0)
+  const auto currentDocPtr = repository_->domainDocumentPtr();
+  if (!currentDocPtr || currentDocPtr->revision == 0)
   {
     return {HealingOperationStatus::Unavailable, std::nullopt, std::nullopt, "No geometry loaded"};
   }
-  if (currentDoc.revision != expectedCurrentRevision)
+  if (currentDocPtr->revision != expectedCurrentRevision)
   {
     return {HealingOperationStatus::RevisionMismatch, std::nullopt, std::nullopt,
       "Current geometry revision does not match redo request"};
@@ -844,7 +851,7 @@ HealingUndoRedoResult OccGeometryHealingService::redo(
 
   const domain::GeometryRevision nextRev = repository_->nextRevision();
   const auto prepared = describeOccXcafDocument(
-    restoredXcaf, nextRev, currentDoc.sourceName, currentDoc.sourceLengthUnits, false);
+    restoredXcaf, nextRev, currentDocPtr->sourceName, currentDocPtr->sourceLengthUnits, false);
   if (!prepared)
   {
     return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
@@ -857,7 +864,8 @@ HealingUndoRedoResult OccGeometryHealingService::redo(
     prepared->xcaf,
     std::move(prepared->document),
     std::move(prepared->records),
-    std::move(prepared->topologyShapes));
+    std::move(prepared->topologyShapes),
+    true);
   return {HealingOperationStatus::Succeeded, history_.operations[idx], std::move(restoredDoc), {}};
 }
 

@@ -163,7 +163,8 @@ bool MainWindow::startProjectSave(bool saveAs)
                              : std::nullopt,
     meshTaskHistory_,
     qualityPanel_ ? qualityPanel_->coloringSelection()
-                  : mesh_quality::MeshQualityColoringSelection{});
+                  : mesh_quality::MeshQualityColoringSelection{},
+    meshingPanel_->localConstraints());
   if (!snapshot)
   {
     QMessageBox::warning(this, tr("Project Save Failed"), tr("Could not capture the current project."));
@@ -266,6 +267,7 @@ void MainWindow::projectOpened()
   meshTaskHistory_ = std::move(project.taskHistory);
   meshingPanel_->applySettings(project.settings.mode, project.settings.generation,
     project.settings.resourceLimits, project.settings.retry);
+  meshingPanel_->applyLocalConstraints(project.localConstraints);
   meshingPanel_->setTaskHistory(meshTaskHistory_);
   endProjectOperation();
   displayProjectGeometry();
@@ -285,6 +287,7 @@ void MainWindow::projectOpened()
   if (project.mesh && project.quality)
   {
     committedMeshSettings_ = project.settings;
+    committedMeshConstraints_ = domain::canonicalizeMeshConstraints(project.localConstraints);
     meshingPanel_->showRestoredMesh(*project.mesh, *project.quality);
     displayAcceptedQuality(std::move(project.quality));
     if (!project.qualityColoring.isUniform())
@@ -300,7 +303,12 @@ void MainWindow::projectOpened()
 void MainWindow::displayProjectGeometry()
 {
   committedMeshSettings_.reset();
+  committedMeshConstraints_.reset();
   acceptedQuality_.reset();
+  if (meshingPanel_)
+  {
+    meshingPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
+  }
   qualityPanel_->clearQuality();
   meshIssueElementIds_.clear();
   properties_->setRowCount(0);

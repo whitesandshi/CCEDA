@@ -31,6 +31,7 @@ project.cceda
   geometry/healing-history.json
   geometry/snapshots/<operation-id>.xbf
   mesh/settings.json
+  mesh/constraints.json
   mesh/current.meshbin
   mesh/quality.json
   mesh/task-history.json
@@ -422,7 +423,10 @@ An unreadable XCAF yields a compatibility error. Nonempty healing history
 and `-after.xbf` undo snapshots), the geometry validation report
 (`geometry/report.json`), lightweight meshing task history
 (`mesh/task-history.json`, schema `cceda.mesh-task-history/0.1`, bounded to 512 KiB
-and 500 job summaries without raw mesh arrays), and non-uniform mesh quality
+and 500 job summaries without raw mesh arrays), local mesh sizing constraints
+(`mesh/constraints.json`, schema `cceda.mesh-constraints/0.1`, bounded to 512 KiB
+and 1,000 canonical Solid/Face constraints verified against loaded geometry targets),
+and non-uniform mesh quality
 coloring selections (`mesh/quality-coloring.json`, schema
 `cceda.mesh-quality-coloring/0.1`, bounded to 16 KiB) are persisted when non-empty
 and validated on open. Damaged or missing undo snapshots disable only the

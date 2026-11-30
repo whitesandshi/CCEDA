@@ -314,6 +314,13 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 ### 6. Core Large-File Modularization
 - [x] Refactor `GmshExecutableWorker.cpp`, `MeshingJobController.cpp`, and `ProjectPackage.cpp` into focused sub-modules while keeping all existing CTest suites green.
 
+### 7. Local Mesh Sizing (`MeshConstraint`)
+- [x] Add dependency-free `src/domain/MeshConstraint.h` (`Solid`/`Face` target sizing, transition distance, enabled flag, canonical sorting, validation, healing remap) and `domain.mesh_constraint` tests.
+- [x] Add strict `MeshConstraintsJson` (`cceda.mesh-constraints/0.1`) codec and optional `mesh/constraints.json` persistence in `ProjectPackage` (`persistence.mesh_constraints_json`, `persistence.project_package`).
+- [x] Wire `localConstraints` through `MeshConstraintProtocol`, `GmshExecutableJobWorkspace`, `GmshWorkerClient`, `MeshingJobController`, and `MeshingArtifactVerifier`.
+- [x] Implement Gmsh SDK `Constant` + optional `Distance`/`Threshold` + `Min` local size fields in `GmshWorkerSizeFields.cpp` and verify Independent & Conformal refinement + fail-closed unknown targets in `application.meshing_job_controller`.
+- [x] Add collapsible Local Sizing controls in `MeshingTaskPanelConstraints.cpp`, wire tree/3D selection, settings mismatch, Save/Open, healing remap, `zh_CN` translations, and `ui.meshing_task_panel` tests.
+
 ---
 
 ## Future Expansion Considerations (Mid- to Long-Term)

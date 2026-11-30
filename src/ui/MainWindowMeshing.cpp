@@ -99,7 +99,9 @@ void MainWindow::startMeshing()
   pendingMeshStartedAtUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
   pendingMeshJobKind_ = domain::MeshJobKind::Generate;
   pendingMeshSettings_ = currentPanelMeshSettings();
-  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(*pendingMeshSettings_);
+  pendingMeshConstraints_ = meshingPanel_->localConstraints();
+  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(
+    *pendingMeshSettings_, *pendingMeshConstraints_);
   snapshotDirectory_ = std::move(snapshotDirectory);
   snapshotCancellationRequested_ = false;
   lastMeshingStage_.clear();
@@ -147,7 +149,9 @@ void MainWindow::startMeshOptimization()
   pendingMeshStartedAtUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
   pendingMeshJobKind_ = domain::MeshJobKind::Optimize;
   pendingMeshSettings_.reset();
-  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(currentPanelMeshSettings());
+  pendingMeshConstraints_.reset();
+  pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(
+    currentPanelMeshSettings(), meshingPanel_->localConstraints());
   snapshotCancellationRequested_ = false;
   lastMeshingStage_.clear();
   meshingActive_ = true;
@@ -284,6 +288,7 @@ void MainWindow::snapshotFinished()
       meshingPanel_->resourceLimits(),
       meshingPanel_->retryPolicy(),
       meshingPanel_->mode(),
+      pendingMeshConstraints_.value_or(meshingPanel_->localConstraints()),
   };
   if (const auto failure = meshingController_->submit(submission))
   {
@@ -331,6 +336,14 @@ void MainWindow::meshingSucceeded(const application::ExperimentalMeshingJobResul
   else
   {
     committedMeshSettings_ = currentPanelMeshSettings();
+  }
+  if (pendingMeshConstraints_)
+  {
+    committedMeshConstraints_ = pendingMeshConstraints_;
+  }
+  else
+  {
+    committedMeshConstraints_ = meshingPanel_->localConstraints();
   }
   domain::MeshJobSummary summary;
   summary.jobId = result.jobId.toStdString();
@@ -603,7 +616,10 @@ void MainWindow::updateSettingsMismatchMarkers()
 {
   const bool ready = projectState_.meshState() == domain::MeshState::Ready
     && committedMeshSettings_.has_value();
-  const bool mismatched = ready && (currentPanelMeshSettings() != *committedMeshSettings_);
+  const bool settingsDiffer = ready && (currentPanelMeshSettings() != *committedMeshSettings_);
+  const bool constraintsDiffer = ready && committedMeshConstraints_.has_value()
+    && (meshingPanel_->localConstraints() != *committedMeshConstraints_);
+  const bool mismatched = settingsDiffer || constraintsDiffer;
   meshingPanel_->setSettingsMismatch(mismatched);
   qualityPanel_->setSettingsMismatch(mismatched);
 }
@@ -621,6 +637,7 @@ void MainWindow::finishMeshingTask()
   pendingMeshStartedAtUtc_.clear();
   pendingMeshSettingsDigest_.clear();
   pendingMeshSettings_.reset();
+  pendingMeshConstraints_.reset();
   lastMeshingStage_.clear();
   updateMeshExportAction();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "domain/Revisions.h"
+#include "domain/MeshConstraint.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
@@ -9,6 +10,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace cceda::meshing
 {
@@ -25,6 +27,7 @@ struct GmshSnapshotJobWorkspaceRequest
   domain::MeshingResourceLimits resourceLimits;
   std::uint64_t maximumSnapshotBytes = 0;
   domain::MeshGenerationMode mode = domain::MeshGenerationMode::IndependentSolids;
+  std::vector<domain::MeshConstraint> localConstraints;
 };
 
 struct GmshOptimizeJobWorkspaceRequest

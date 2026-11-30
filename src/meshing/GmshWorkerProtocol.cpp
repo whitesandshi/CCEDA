@@ -225,7 +225,8 @@ void sendProgress(
   sendMessage("progress", jobId, payload);
 }
 
-std::optional<QJsonObject> readJsonFile(const QString& path, QString& error)
+std::optional<QJsonObject> readJsonFile(
+  const QString& path, QString& error, qint64 maximumBytes)
 {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
@@ -233,9 +234,9 @@ std::optional<QJsonObject> readJsonFile(const QString& path, QString& error)
     error = QString("Cannot open %1: %2").arg(path, file.errorString());
     return std::nullopt;
   }
-  if (file.size() > MaximumJsonBytes)
+  if (file.size() > maximumBytes)
   {
-    error = QString("JSON file exceeds %1 bytes").arg(MaximumJsonBytes);
+    error = QString("JSON file exceeds %1 bytes").arg(maximumBytes);
     return std::nullopt;
   }
   QJsonParseError parseError;

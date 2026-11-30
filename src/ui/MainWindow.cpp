@@ -189,6 +189,10 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
             setProjectDirty(true);
             updateSettingsMismatchMarkers();
           });
+  connect(meshingPanel_, &MeshingTaskPanel::constraintTargetActivated,
+          this, [this](const QString& geometryId) {
+            selectTreeGeometryId(geometryId);
+          });
   connect(&snapshotWatcher_, &QFutureWatcher<geometry::GeometrySnapshotResult>::finished, this,
           [this] { snapshotFinished(); });
   connect(&meshPresentationWatcher_,
@@ -589,6 +593,8 @@ void MainWindow::importFinished()
   }
   meshTaskHistory_.entries.clear();
   committedMeshSettings_.reset();
+  committedMeshConstraints_.reset();
+  meshingPanel_->applyLocalConstraints({});
   meshingPanel_->setTaskHistory(meshTaskHistory_);
   projectSource_ = std::move(imported.source);
   projectIdentity_ = persistence::newProjectIdentity();
@@ -606,6 +612,17 @@ void MainWindow::importFinished()
 
 void MainWindow::populateModel(const domain::GeometryDocument& document)
 {
+  if (geometryService_ && document.revision > 0)
+  {
+    auto sharedDoc = geometryService_->currentDocumentShared();
+    if (sharedDoc && sharedDoc->revision == document.revision
+        && sharedDoc->entities.size() == document.entities.size())
+    {
+      model_->setDocument(std::move(sharedDoc));
+      modelTree_->expandToDepth(1);
+      return;
+    }
+  }
   model_->setDocument(document);
   modelTree_->expandToDepth(1);
 }
@@ -618,6 +635,27 @@ void MainWindow::showEntity(int entityIndex)
   }
 
   const domain::GeometryEntity& entity = document_.entities[static_cast<std::size_t>(entityIndex)];
+  if (meshingPanel_)
+  {
+    if (entity.kind == domain::GeometryKind::Solid)
+    {
+      meshingPanel_->setSelectedGeometryTarget(
+        domain::MeshConstraintTargetKind::Solid,
+        entity.id,
+        QString::fromUtf8(entity.name.c_str()));
+    }
+    else if (entity.kind == domain::GeometryKind::Face)
+    {
+      meshingPanel_->setSelectedGeometryTarget(
+        domain::MeshConstraintTargetKind::Face,
+        entity.id,
+        QString::fromUtf8(entity.name.c_str()));
+    }
+    else
+    {
+      meshingPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
+    }
+  }
   QList<QPair<QString, QString>> values{
       {tr("Name"), QString::fromUtf8(entity.name.c_str())},
       {tr("Type"), kindName(entity.kind)},

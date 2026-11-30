@@ -34,29 +34,36 @@ struct OccShapeLookupResult
   TopoDS_Shape shape;
 };
 
+using TopologyShapeMap = std::unordered_map<std::string, TopoDS_Shape>;
+
 struct OccTopologySnapshot
 {
   OccShapeLookupStatus status = OccShapeLookupStatus::NotFound;
-  domain::GeometryDocument document;
-  std::unordered_map<std::string, TopoDS_Shape> topologyShapes;
+  std::shared_ptr<const domain::GeometryDocument> document;
+  std::shared_ptr<const TopologyShapeMap> topologyShapes;
+  bool precheckedSolidValidity = false;
 };
 
 struct OccGeometryDocumentSnapshot
 {
   occ::handle<TDocStd_Document> xcaf;
-  domain::GeometryDocument document;
+  std::shared_ptr<const domain::GeometryDocument> document;
 };
 
 class OccGeometryRepository
 {
 public:
+  OccGeometryRepository();
+
   [[nodiscard]] domain::GeometryRevision nextRevision() const;
   void replace(const occ::handle<TDocStd_Document>& document,
                domain::GeometryDocument domainDocument,
                std::vector<OccShapeRecord> shapes,
-               std::unordered_map<std::string, TopoDS_Shape> topologyShapes);
+               TopologyShapeMap topologyShapes,
+               bool precheckedSolidValidity = false);
 
   [[nodiscard]] domain::GeometryDocument domainDocument() const;
+  [[nodiscard]] std::shared_ptr<const domain::GeometryDocument> domainDocumentPtr() const;
   [[nodiscard]] OccGeometryDocumentSnapshot xcafDocument(
     domain::GeometryRevision revision) const;
   [[nodiscard]] std::vector<OccShapeRecord> displayShapes() const;
@@ -69,8 +76,9 @@ public:
 private:
   mutable std::mutex mutex_;
   occ::handle<TDocStd_Document> document_;
-  domain::GeometryDocument domainDocument_;
+  std::shared_ptr<const domain::GeometryDocument> domainDocument_;
   std::vector<OccShapeRecord> shapes_;
-  std::unordered_map<std::string, TopoDS_Shape> topologyShapes_;
+  std::shared_ptr<const TopologyShapeMap> topologyShapes_;
+  bool precheckedSolidValidity_ = false;
 };
 }

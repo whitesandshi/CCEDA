@@ -1,5 +1,6 @@
 #pragma once
 
+#include "domain/MeshConstraint.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshModel.h"
 #include "domain/MeshOptimizationSettings.h"
@@ -20,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cceda::meshing::worker
@@ -27,6 +29,7 @@ namespace cceda::meshing::worker
 inline constexpr int ProtocolMajor = 0;
 inline constexpr int ProtocolMinor = 1;
 inline constexpr qint64 MaximumJsonBytes = 64 * 1024;
+inline constexpr qint64 MaximumRequestJsonBytes = 512 * 1024;
 inline constexpr std::uint64_t MaximumNeutralNodes = 10'000'000;
 inline constexpr std::uint64_t MaximumNeutralElements = 40'000'000;
 inline constexpr std::size_t MaximumDiagnosticLogBytes = 2 * 1024 * 1024;
@@ -153,7 +156,8 @@ void sendProgress(
   JobTelemetry& telemetry);
 [[nodiscard]] std::optional<QJsonObject> readJsonFile(
   const QString& path,
-  QString& error);
+  QString& error,
+  qint64 maximumBytes = MaximumRequestJsonBytes);
 [[nodiscard]] QString sha256(const QString& path, QString& error);
 [[nodiscard]] std::optional<QString> workspacePath(
   const QString& workspace,
@@ -228,6 +232,36 @@ void drainGmshLogger(std::vector<std::string>& sink);
   std::uint64_t& addedCount,
   QString& error);
 void applyMeshGenerationOptions(const domain::MeshGenerationSettings& settings);
+
+struct MappedRegionInfo
+{
+  const GeometryMapRegion* region = nullptr;
+  std::vector<int> volumeTags;
+  std::vector<int> surfaceTags;
+};
+
+struct ResolvedLocalSizeConstraint
+{
+  domain::MeshConstraint constraint;
+  std::vector<int> volumeTags;
+  std::vector<int> surfaceTags;
+};
+
+// Local sizing field helpers (GmshWorkerSizeFields.cpp)
+[[nodiscard]] bool resolveLocalSizeConstraints(
+  const std::vector<domain::MeshConstraint>& constraints,
+  const std::vector<MappedRegionInfo>& regions,
+  const std::unordered_map<int, std::string>& surfaceTagToFaceId,
+  std::vector<ResolvedLocalSizeConstraint>& outResolved,
+  QString& error);
+
+[[nodiscard]] bool applyLocalSizeFields(
+  const std::vector<ResolvedLocalSizeConstraint>& resolvedConstraints,
+  const domain::MeshGenerationSettings& settings,
+  double modelDiagonalMm,
+  const std::unordered_set<int>* visibleVolumeFilter,
+  const std::unordered_set<int>* visibleSurfaceFilter,
+  QString& error);
 
 // Worker job entrypoints
 [[nodiscard]] int runOptimizationJob(

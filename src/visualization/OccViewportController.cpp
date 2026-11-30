@@ -6,12 +6,11 @@
 #include <AIS_DisplayMode.hxx>
 #include <Aspect_TypeOfMarker.hxx>
 #include <Aspect_TypeOfTriedronPosition.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <Bnd_Box.hxx>
 #include <Graphic3d_ZLayerId.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_PointAspect.hxx>
-#include <Aspect_TypeOfTriedronPosition.hxx>
-#include <Bnd_Box.hxx>
 #include <Quantity_Color.hxx>
 #include <V3d_TypeOfOrientation.hxx>
 #include <V3d_TypeOfVisualization.hxx>
@@ -116,6 +115,8 @@ void OccViewportController::attach(NativeWindowHandle window)
   {
     return;
   }
+
+  BRepMesh_IncrementalMesh::SetParallelDefault(true);
 
   displayConnection_ = new Aspect_DisplayConnection();
   graphicDriver_ = new OpenGl_GraphicDriver(displayConnection_);

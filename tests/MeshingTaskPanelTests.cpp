@@ -377,5 +377,87 @@ int main(int argc, char* argv[])
       "task history lists recent jobs newest-first without exposing raw mesh arrays");
   }
 
+  auto* localToggle = panel.findChild<QToolButton*>("localSizingToggle");
+  auto* localSize = panel.findChild<QDoubleSpinBox*>("localSizingTargetSize");
+  auto* localTransition = panel.findChild<QDoubleSpinBox*>("localSizingTransitionDistance");
+  auto* addLocal = panel.findChild<QPushButton*>("addLocalSizingButton");
+  auto* removeLocal = panel.findChild<QPushButton*>("removeLocalSizingButton");
+  auto* clearLocal = panel.findChild<QPushButton*>("clearLocalSizingButton");
+  auto* localTable = panel.findChild<QTableWidget*>("localSizingTable");
+  expect(localToggle && localSize && localTransition && addLocal && removeLocal
+      && clearLocal && localTable,
+    "meshing panel exposes local sizing constraint controls");
+  if (localToggle && localSize && localTransition && addLocal && removeLocal
+      && clearLocal && localTable)
+  {
+    int localSettingsChanges = 0;
+    QString activatedTarget;
+    QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::settingsChanged,
+      &panel, [&] { ++localSettingsChanges; });
+    QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::constraintTargetActivated,
+      &panel, [&](const QString& id) { activatedTarget = id; });
+
+    expect(!addLocal->isEnabled() && !removeLocal->isEnabled() && !clearLocal->isEnabled(),
+      "local sizing actions start disabled until a Solid/Face target is selected");
+
+    localToggle->click();
+    panel.setSelectedGeometryTarget(
+      cceda::domain::MeshConstraintTargetKind::Face,
+      "rev1/solid:1/face:2",
+      "TopFace");
+    expect(addLocal->isEnabled(), "selecting a Face enables Add / Update");
+
+    localSize->setValue(0.15);
+    localTransition->setValue(0.6);
+    addLocal->click();
+    expect(localSettingsChanges == 1
+        && localTable->rowCount() == 1
+        && localToggle->text().contains("1")
+        && panel.localConstraints().size() == 1
+        && panel.localConstraints().front().targetKind == cceda::domain::MeshConstraintTargetKind::Face
+        && panel.localConstraints().front().targetGeometryId == "rev1/solid:1/face:2"
+        && panel.localConstraints().front().targetSizeMm == 0.15
+        && panel.localConstraints().front().transitionDistanceMm == 0.6
+        && panel.localConstraints().front().enabled,
+      "adding a Face local sizing constraint updates the table and emits settingsChanged");
+
+    // Toggle active checkbox off
+    localTable->item(0, 0)->setCheckState(Qt::Unchecked);
+    expect(localSettingsChanges == 2 && !panel.localConstraints().front().enabled,
+      "unchecking a local constraint row disables it and emits settingsChanged");
+
+    // Double-click activates target location
+    emit localTable->cellDoubleClicked(0, 2);
+    expect(activatedTarget == "rev1/solid:1/face:2",
+      "activating a local sizing row emits constraintTargetActivated");
+
+    // Add a Solid constraint and verify canonical ordering (Solid before Face)
+    panel.setSelectedGeometryTarget(
+      cceda::domain::MeshConstraintTargetKind::Solid,
+      "rev1/solid:1",
+      "DieSolid");
+    localSize->setValue(0.25);
+    localTransition->setValue(0.0);
+    addLocal->click();
+    expect(panel.localConstraints().size() == 2
+        && panel.localConstraints()[0].targetKind == cceda::domain::MeshConstraintTargetKind::Solid
+        && panel.localConstraints()[1].targetKind == cceda::domain::MeshConstraintTargetKind::Face,
+      "local sizing list stays canonically ordered");
+
+    // Remove selected row
+    localTable->selectRow(0);
+    expect(removeLocal->isEnabled(), "selecting a constraint row enables Remove");
+    removeLocal->click();
+    expect(panel.localConstraints().size() == 1
+        && panel.localConstraints().front().targetKind == cceda::domain::MeshConstraintTargetKind::Face,
+      "Remove deletes only the selected constraint");
+
+    // Clear all constraints
+    clearLocal->click();
+    expect(panel.localConstraints().empty() && localTable->rowCount() == 0
+        && localToggle->text().contains("0"),
+      "Clear removes all local sizing constraints");
+  }
+
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

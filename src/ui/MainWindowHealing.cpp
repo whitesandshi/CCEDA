@@ -276,6 +276,25 @@ void MainWindow::applyGeometryHealingOutcome(
   {
     document_ = std::move(*newDocument);
     projectState_.commitGeometryChange();
+    if (meshingPanel_)
+    {
+      const auto currentConstraints = meshingPanel_->localConstraints();
+      if (!currentConstraints.empty())
+      {
+        const domain::IdMappingSummary emptyMapping;
+        const auto remapped = domain::remapMeshConstraints(
+          currentConstraints,
+          operation ? operation->mappingSummary : emptyMapping,
+          document_);
+        meshingPanel_->applyLocalConstraints(remapped.constraints);
+        if (!remapped.droppedTargetIds.empty())
+        {
+          appendLog(tr("Local sizing constraints remapped: %1 retained, %2 dropped after geometry change")
+            .arg(static_cast<qulonglong>(remapped.constraints.size()))
+            .arg(static_cast<qulonglong>(remapped.droppedTargetIds.size())));
+        }
+      }
+    }
     displayProjectGeometry();
     setProjectDirty(true);
     updateMeshExportAction();

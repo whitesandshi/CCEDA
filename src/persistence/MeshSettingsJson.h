@@ -1,11 +1,14 @@
 #pragma once
 
+#include "domain/MeshConstraint.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshingResourceLimits.h"
 #include "domain/MeshingRetryPolicy.h"
 
 #include <QByteArray>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace cceda::persistence
 {
@@ -70,4 +73,7 @@ struct MeshSettingsWriteResult
 [[nodiscard]] MeshSettingsWriteResult writeMeshSettingsJson(const StoredMeshSettings& settings);
 [[nodiscard]] MeshSettingsReadResult readMeshSettingsJson(const QByteArray& bytes);
 [[nodiscard]] std::string computeMeshSettingsDigest(const StoredMeshSettings& settings);
+[[nodiscard]] std::string computeMeshSettingsDigest(
+  const StoredMeshSettings& settings,
+  const std::vector<domain::MeshConstraint>& localConstraints);
 }

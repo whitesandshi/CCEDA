@@ -1,6 +1,7 @@
 #pragma once
 
 #include "domain/ProjectState.h"
+#include "domain/MeshConstraint.h"
 #include "domain/MeshGenerationSettings.h"
 #include "domain/MeshOptimizationSettings.h"
 #include "domain/MeshingResourceLimits.h"
@@ -38,6 +39,7 @@ struct MeshingJobSubmission
   domain::MeshingResourceLimits resourceLimits;
   domain::MeshingRetryPolicy retryPolicy;
   domain::MeshGenerationMode mode = domain::MeshGenerationMode::IndependentSolids;
+  std::vector<domain::MeshConstraint> localConstraints;
 };
 
 struct MeshingJobProgress
@@ -76,6 +78,7 @@ struct ExperimentalMeshingJobResult
   domain::MeshingResourceLimits effectiveResourceLimits;
   std::shared_ptr<const AcceptedMeshQuality> quality;
   std::uint32_t attemptCount = 1;
+  std::vector<domain::MeshConstraint> effectiveLocalConstraints;
 };
 
 struct MeshOptimizationJobSubmission

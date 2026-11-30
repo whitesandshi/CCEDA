@@ -18,7 +18,7 @@
 
 namespace cceda::application::detail
 {
-inline constexpr qint64 MaximumManifestBytes = 64 * 1024;
+inline constexpr qint64 MaximumManifestBytes = 1024 * 1024;
 inline constexpr qint64 MaximumGeometryMapBytes = 16LL * 1024LL * 1024LL;
 inline constexpr qint64 MaximumNeutralMeshBytes = 512LL * 1024LL * 1024LL;
 inline constexpr qint64 MaximumQualityBytes =

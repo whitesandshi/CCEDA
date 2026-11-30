@@ -3,6 +3,7 @@
 
 #include "geometry/IGeometryService.h"
 #include "meshing/MeshBinaryCodec.h"
+#include "persistence/MeshConstraintsJson.h"
 #include "persistence/MeshTaskHistoryJson.h"
 #include "persistence/ProjectMeshQuality.h"
 #include "persistence/ProjectZipArchive.h"
@@ -20,11 +21,41 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_map>
 #include <utility>
 
 namespace cceda::persistence
 {
 using namespace detail;
+
+namespace
+{
+bool validConstraintsForDocument(
+  const std::vector<domain::MeshConstraint>& constraints,
+  const domain::GeometryDocument& document)
+{
+  std::unordered_map<std::string, domain::GeometryKind> entityKinds;
+  entityKinds.reserve(document.entities.size());
+  for (const auto& entity : document.entities)
+  {
+    if (entity.kind == domain::GeometryKind::Solid
+      || entity.kind == domain::GeometryKind::Face)
+    {
+      entityKinds.emplace(entity.id, entity.kind);
+    }
+  }
+  for (const auto& constraint : constraints)
+  {
+    const auto found = entityKinds.find(constraint.targetGeometryId);
+    if (found == entityKinds.end()
+      || !domain::meshConstraintMatchesEntityKind(constraint.targetKind, found->second))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+} // namespace
 
 ProjectIdentity newProjectIdentity()
 {
@@ -64,9 +95,12 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   std::vector<geometry::HealingUndoSnapshot> healingSnapshots,
   std::optional<domain::GeometryValidationReport> validationReport,
   domain::MeshTaskHistory taskHistory,
-  mesh_quality::MeshQualityColoringSelection qualityColoring)
+  mesh_quality::MeshQualityColoringSelection qualityColoring,
+  std::vector<domain::MeshConstraint> localConstraints)
 {
-  if (!state.isOwnerThread() || ((state.geometryRevision() > 0) != bool(source.workspace)))
+  if (!state.isOwnerThread() || ((state.geometryRevision() > 0) != bool(source.workspace))
+    || !domain::isValidMeshConstraintList(localConstraints)
+    || (state.geometryRevision() == 0 && !localConstraints.empty()))
   { return {}; }
   ProjectSaveSnapshot snapshot;
   snapshot.identity_ = identity;
@@ -80,6 +114,7 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   snapshot.validationReport_ = std::move(validationReport);
   snapshot.taskHistory_ = std::move(taskHistory);
   snapshot.qualityColoring_ = std::move(qualityColoring);
+  snapshot.localConstraints_ = domain::canonicalizeMeshConstraints(std::move(localConstraints));
   return snapshot;
 }
 
@@ -117,6 +152,13 @@ QString saveProjectPackage(const QString& path, const ProjectSaveSnapshot& snaps
   const auto settings = writeMeshSettingsJson(snapshot.settings_);
   if (!settings.succeeded()) { return QObject::tr("The mesh settings are invalid."); }
   addBytes(SettingsPath, "mesh-settings", settings.bytes);
+  if (!snapshot.localConstraints_.empty())
+  {
+    const auto constraints = writeMeshConstraintsJson(snapshot.localConstraints_);
+    if (!constraints.succeeded())
+    { return QObject::tr("The local mesh sizing constraints are invalid or exceed limits."); }
+    addBytes(ConstraintsPath, "mesh-constraints", constraints.bytes);
+  }
   if (!snapshot.taskHistory_.entries.empty())
   {
     const auto taskHistory = writeMeshTaskHistoryJson(snapshot.taskHistory_);
@@ -189,6 +231,9 @@ QString saveProjectPackage(const QString& path, const ProjectSaveSnapshot& snaps
         snapshot.source_.sha256))
     { return QObject::tr("Could not verify the original STEP for saving."); }
   }
+  if (!snapshot.localConstraints_.empty()
+    && (!document || !validConstraintsForDocument(snapshot.localConstraints_, *document)))
+  { return QObject::tr("The local mesh sizing constraints do not match the project geometry."); }
 
   meshing::MeshBinaryWriteResult encodedMesh;
   if (snapshot.mesh_)
@@ -266,7 +311,7 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   { return {{}, QObject::tr("The project metadata, revisions, or settings are invalid.")}; }
 
   constexpr std::array supportedPaths{ProjectPath, HistoryPath, ReportPath, SettingsPath,
-    TaskHistoryPath, QualityColoringPath, SourcePath, XcafPath, MeshPath, QualityPath};
+    ConstraintsPath, TaskHistoryPath, QualityColoringPath, SourcePath, XcafPath, MeshPath, QualityPath};
   for (const auto& entry : manifest.entries)
   {
     const bool isUndoSnapshot = entry.role == "undo-snapshot"
@@ -287,6 +332,16 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
 
   recoverUndoSnapshots(archive, decodedHistory, project);
 
+  if (entryFor(manifest, ConstraintsPath) != nullptr)
+  {
+    const auto constraintsBytes = loadBytes(archive, ConstraintsPath, MaximumMeshConstraintsJsonBytes);
+    if (!constraintsBytes)
+    { return {{}, QObject::tr("The stored local mesh sizing constraints could not be read.")}; }
+    const auto decodedConstraints = readMeshConstraintsJson(*constraintsBytes);
+    if (!decodedConstraints.succeeded())
+    { return {{}, QObject::tr("The stored local mesh sizing constraints are invalid.")}; }
+    project.localConstraints = *decodedConstraints.constraints;
+  }
   if (entryFor(manifest, TaskHistoryPath) != nullptr)
   {
     const auto taskHistoryBytes = loadBytes(archive, TaskHistoryPath, MaximumMeshTaskHistoryJsonBytes);
@@ -333,6 +388,14 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
     { return {{}, QObject::tr("Cannot read the project's binary XCAF geometry (OCCT %1).").arg(manifest.occtVersion)}; }
     if (!loadSourceUnits(source.value("lengthUnits"), project.geometry->document))
     { return {{}, QObject::tr("The STEP length-unit provenance is invalid.")}; }
+  }
+  if (!project.localConstraints.empty())
+  {
+    if (!project.geometry
+      || !validConstraintsForDocument(project.localConstraints, project.geometry->document))
+    {
+      return {{}, QObject::tr("The stored local mesh sizing constraints do not match the project geometry.")};
+    }
   }
   // Rebuilding the sealed metadata also rejects duplicate fields, unknown
   // references and a persisted label map that does not match the loaded XCAF.

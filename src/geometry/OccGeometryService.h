@@ -18,6 +18,7 @@ public:
   domain::GeometryImportResult importStep(const std::filesystem::path& path,
     const std::string& sourceName = {}) override;
   [[nodiscard]] domain::GeometryDocument currentDocument() const override;
+  [[nodiscard]] std::shared_ptr<const domain::GeometryDocument> currentDocumentShared() const override;
 
   [[nodiscard]] std::string writerVersion() const override;
   [[nodiscard]] std::optional<domain::GeometryDocument> writeXcaf(domain::GeometryRevision revision,

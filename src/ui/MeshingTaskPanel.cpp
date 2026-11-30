@@ -217,6 +217,8 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   advancedSettingsPanel_->setVisible(false);
   layout->addWidget(advancedSettingsPanel_);
 
+  initLocalConstraintsSection(this, layout);
+
   progress_ = new QProgressBar(this);
   progress_->setObjectName("meshingProgress");
   progress_->setAccessibleName(tr("Meshing progress"));
@@ -362,6 +364,7 @@ void MeshingTaskPanel::updateActionButtons()
   optimizeButton_->setEnabled(
     !busy_ && meshReady_ && !generationBlocked_ && !exportBlocked_);
   cancelButton_->setEnabled(busy_);
+  updateLocalConstraintControls();
 }
 
 void MeshingTaskPanel::setGenerationBlocked(bool blocked)
@@ -375,9 +378,13 @@ void MeshingTaskPanel::setGenerationBlocked(bool blocked)
 
 void MeshingTaskPanel::commitSettingsEdits()
 {
-  const std::array<QAbstractSpinBox*, 7> controls{minimumSize_, maximumSize_,
-    curvatureElements_, maximumAttempts_, maximumThreads_, maximumMinutes_, maximumMemoryMiB_};
-  for (auto* control : controls) { control->interpretText(); }
+  const std::array<QAbstractSpinBox*, 9> controls{minimumSize_, maximumSize_,
+    curvatureElements_, maximumAttempts_, maximumThreads_, maximumMinutes_, maximumMemoryMiB_,
+    localTargetSize_, localTransitionDistance_};
+  for (auto* control : controls)
+  {
+    if (control != nullptr) { control->interpretText(); }
+  }
 }
 
 domain::MeshGenerationSettings MeshingTaskPanel::settings() const noexcept
@@ -425,6 +432,8 @@ void MeshingTaskPanel::setBusy(bool busy)
   mode_->setEnabled(!busy_);
   advancedSettings_->setEnabled(!busy_);
   advancedSettingsPanel_->setEnabled(!busy_);
+  if (localConstraintsToggle_ != nullptr) { localConstraintsToggle_->setEnabled(!busy_); }
+  if (localConstraintsPanel_ != nullptr) { localConstraintsPanel_->setEnabled(!busy_); }
   updateActionButtons();
 }
 

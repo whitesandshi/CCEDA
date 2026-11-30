@@ -110,6 +110,7 @@ qt_standard_project_setup()
 add_library(cceda_domain STATIC
     src/domain/ProjectState.cpp
     src/domain/MeshModel.cpp
+    src/domain/MeshConstraint.h
     src/domain/MeshExportSettings.h
     src/domain/MeshGenerationSettings.h
     src/domain/MeshOptimizationSettings.h
@@ -128,6 +129,8 @@ target_include_directories(cceda_mesh_quality
 target_link_libraries(cceda_mesh_quality PUBLIC cceda_domain)
 
 add_library(cceda_project_settings STATIC
+    src/persistence/MeshConstraintsJson.cpp
+    src/persistence/MeshConstraintsJson.h
     src/persistence/MeshSettingsJson.cpp
     src/persistence/MeshSettingsJson.h
     src/persistence/MeshTaskHistoryJson.cpp
@@ -206,9 +209,11 @@ target_link_libraries(cceda_project_quality PUBLIC cceda_mesh_quality_json)
 
 add_library(cceda_meshing_protocol STATIC
     src/meshing/GeometryMap.cpp
-    src/meshing/GeometryMap.h)
+    src/meshing/GeometryMap.h
+    src/meshing/MeshConstraintProtocol.cpp
+    src/meshing/MeshConstraintProtocol.h)
 target_include_directories(cceda_meshing_protocol PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(cceda_meshing_protocol PUBLIC Qt6::Core)
+target_link_libraries(cceda_meshing_protocol PUBLIC Qt6::Core cceda_domain)
 
 add_library(cceda_meshing_worker_client STATIC
     src/meshing/GmshExecutableJobWorkspace.cpp
@@ -271,7 +276,7 @@ add_library(cceda_geometry_occ STATIC
 target_include_directories(cceda_geometry_occ PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_geometry_occ
     PUBLIC cceda_domain
-    PRIVATE Qt6::Core TKDESTEP TKBinXCAF TKXCAF TKVCAF TKCAF TKLCAF TKCDF TKBRep TKTopAlgo TKShHealing TKBO TKBool TKG3d TKGeomBase TKMath TKernel)
+    PRIVATE Qt6::Core TKDESTEP TKBinXCAF TKXCAF TKVCAF TKCAF TKLCAF TKCDF TKBRep TKTopAlgo TKMesh TKShHealing TKBO TKBool TKG3d TKGeomBase TKMath TKernel)
 set_property(TARGET cceda_geometry_occ PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 add_library(cceda_visualization_occ STATIC
@@ -280,7 +285,7 @@ add_library(cceda_visualization_occ STATIC
     src/visualization/OccViewportController.cpp)
 target_include_directories(cceda_visualization_occ PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cceda_visualization_occ
-    PUBLIC cceda_geometry_occ cceda_mesh_quality TKOpenGl TKV3d TKService TKBRep)
+    PUBLIC cceda_geometry_occ cceda_mesh_quality TKOpenGl TKV3d TKService TKMesh TKBRep)
 set_property(TARGET cceda_visualization_occ PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 qt_add_executable(cceda_gmsh_worker
@@ -288,7 +293,8 @@ qt_add_executable(cceda_gmsh_worker
     src/meshing/GmshWorkerGenerationJob.cpp
     src/meshing/GmshWorkerInternal.h
     src/meshing/GmshWorkerOptimizationJob.cpp
-    src/meshing/GmshWorkerProtocol.cpp)
+    src/meshing/GmshWorkerProtocol.cpp
+    src/meshing/GmshWorkerSizeFields.cpp)
 target_include_directories(cceda_gmsh_worker PRIVATE
     "${CCEDA_GMSH_INCLUDE_DIR}")
 target_compile_definitions(cceda_gmsh_worker PRIVATE GMSH_DLL)
@@ -316,6 +322,7 @@ add_library(cceda_ui_widgets STATIC
     src/ui/GeometryValidationPanel.cpp
     src/ui/GeometryValidationPanel.h
     src/ui/MeshingTaskPanel.cpp
+    src/ui/MeshingTaskPanelConstraints.cpp
     src/ui/MeshingTaskPanelPresentation.cpp
     src/ui/MeshingTaskPanel.h
     src/ui/QualityInspectionPanel.cpp
@@ -580,6 +587,12 @@ if(BUILD_TESTING)
     add_test(NAME domain.meshing_validation_gate
         COMMAND cceda_meshing_validation_gate_tests)
 
+    add_executable(cceda_mesh_constraint_tests
+        tests/MeshConstraintTests.cpp)
+    target_link_libraries(cceda_mesh_constraint_tests PRIVATE cceda_domain)
+    add_test(NAME domain.mesh_constraint
+        COMMAND cceda_mesh_constraint_tests)
+
     add_executable(cceda_mesh_exporter_contract_tests
         tests/MeshExporterContractTests.cpp)
     target_link_libraries(cceda_mesh_exporter_contract_tests PRIVATE
@@ -626,6 +639,10 @@ if(BUILD_TESTING)
     add_executable(cceda_mesh_settings_json_tests tests/MeshSettingsJsonTests.cpp)
     target_link_libraries(cceda_mesh_settings_json_tests PRIVATE cceda_project_settings)
     add_test(NAME persistence.mesh_settings_json COMMAND cceda_mesh_settings_json_tests)
+
+    add_executable(cceda_mesh_constraints_json_tests tests/MeshConstraintsJsonTests.cpp)
+    target_link_libraries(cceda_mesh_constraints_json_tests PRIVATE cceda_project_settings)
+    add_test(NAME persistence.mesh_constraints_json COMMAND cceda_mesh_constraints_json_tests)
 
     add_executable(cceda_mesh_task_history_json_tests tests/MeshTaskHistoryJsonTests.cpp)
     target_link_libraries(cceda_mesh_task_history_json_tests PRIVATE cceda_project_settings)

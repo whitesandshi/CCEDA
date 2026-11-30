@@ -2,6 +2,7 @@
 #include "application/WorkerMeshArtifactValidator.h"
 
 #include "meshing/GeometryMap.h"
+#include "meshing/MeshConstraintProtocol.h"
 
 #include <QBuffer>
 #include <QByteArrayView>
@@ -290,6 +291,7 @@ ArtifactValidation validateGenerationArtifacts(const ActiveJob& active)
       "meshBinaryPath", "meshBinarySha256",
       "geometryMapResultPath", "geometryMapResultSha256",
       "qualityPath", "qualitySha256", "effectiveSettings",
+      "effectiveLocalConstraints",
       "effectiveResourceLimits", "statistics", "counts"})
     || !hasOnlyKeys(counts,
       {"nodes", "elements", "triangles", "tetrahedra"})
@@ -328,6 +330,30 @@ ArtifactValidation validateGenerationArtifacts(const ActiveJob& active)
   {
     return invalidArtifact(
       "Worker result manifest does not match the submitted job or control result");
+  }
+
+  const auto expectedConstraints =
+    domain::canonicalizeMeshConstraints(active.submission.localConstraints);
+  if (expectedConstraints.empty())
+  {
+    if (root.contains("effectiveLocalConstraints"))
+    {
+      return invalidArtifact(
+        "Worker result manifest reported unexpected local sizing constraints");
+    }
+  }
+  else
+  {
+    std::vector<domain::MeshConstraint> reportedConstraints;
+    QString constraintError;
+    if (!root.contains("effectiveLocalConstraints")
+      || !meshing::parseMeshConstraintsArray(
+        root.value("effectiveLocalConstraints"), reportedConstraints, constraintError)
+      || reportedConstraints != expectedConstraints)
+    {
+      return invalidArtifact(
+        "Worker result manifest local sizing constraints do not match the submitted job");
+    }
   }
 
   std::vector<std::uint8_t> meshBinaryBytes;

@@ -758,6 +758,35 @@ private:
         nonNegativeInteger(statistics.value("elapsedMilliseconds"));
       const auto peakWorkingSetBytes =
         nonNegativeInteger(statistics.value("peakWorkingSetBytes"));
+      const bool hasConstraintSummary =
+        payload.contains("localConstraintCount")
+        || payload.contains("localConstraintsSha256");
+      std::uint64_t localConstraintCount = 0;
+      QString localConstraintsSha256;
+      bool constraintsSummaryValid = true;
+      if (request_.jobKind == GmshWorkerJobKind::Generate)
+      {
+        if (request_.expectedLocalConstraintCount > 0 || hasConstraintSummary)
+        {
+          const auto count = nonNegativeInteger(payload.value("localConstraintCount"));
+          localConstraintsSha256 = payload.value("localConstraintsSha256").toString();
+          if (!count || *count != request_.expectedLocalConstraintCount
+            || !isSha256(localConstraintsSha256)
+            || localConstraintsSha256.compare(
+              request_.expectedLocalConstraintsSha256, Qt::CaseInsensitive) != 0)
+          {
+            constraintsSummaryValid = false;
+          }
+          else
+          {
+            localConstraintCount = *count;
+          }
+        }
+      }
+      else if (hasConstraintSummary)
+      {
+        constraintsSummaryValid = false;
+      }
       std::optional<domain::MeshGenerationSettings> effectiveSettings;
       std::optional<domain::MeshOptimizationRequest> effectiveOptimization;
       if (request_.jobKind == GmshWorkerJobKind::Generate)
@@ -788,6 +817,7 @@ private:
         || !isSha256(qualitySha256)
         || (request_.jobKind == GmshWorkerJobKind::Generate && !effectiveSettings)
         || (request_.jobKind == GmshWorkerJobKind::Optimize && !effectiveOptimization)
+        || !constraintsSummaryValid
         || !effectiveResourceLimits
         || !sameResourceLimits(*effectiveResourceLimits, request_.resourceLimits)
         || statistics.size() != 2
@@ -816,6 +846,8 @@ private:
         effectiveSettings.value_or(domain::MeshGenerationSettings{}),
         *effectiveResourceLimits,
         effectiveOptimization,
+        localConstraintCount,
+        localConstraintsSha256,
       };
       return true;
     }

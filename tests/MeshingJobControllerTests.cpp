@@ -1390,6 +1390,190 @@ int runMockControllerWorker(const QString& workspace)
   return 1;
 }
 
+bool localSizingConstraintsRefineTargetSolidAndFace(
+  const QString& worker,
+  const QString& backend,
+  const cceda::domain::GeometryDocument& multiDocument,
+  const SnapshotInput& multiSnapshot,
+  const SnapshotInput& conformalSnapshot)
+{
+  std::vector<std::string> solidIds;
+  for (const auto& entity : multiDocument.entities)
+  {
+    if (entity.kind == cceda::domain::GeometryKind::Solid && entity.meshable)
+    {
+      solidIds.push_back(entity.id);
+    }
+  }
+  if (!require(solidIds.size() == 2,
+      "local sizing fixture must have exactly two meshable Solids"))
+  {
+    return false;
+  }
+  std::string faceOnSolid2;
+  for (const auto& entity : multiDocument.entities)
+  {
+    if (entity.kind == cceda::domain::GeometryKind::Face
+      && entity.parentId == solidIds[1])
+    {
+      faceOnSolid2 = entity.id;
+      break;
+    }
+  }
+  if (!require(!faceOnSolid2.empty(),
+      "local sizing fixture must expose a Face on the second Solid"))
+  {
+    return false;
+  }
+
+  QTemporaryDir jobs;
+  cceda::domain::ProjectState project;
+  project.commitImportedGeometry();
+  MeshingJobController controller(
+    project, configuration(worker, backend, jobs.path()));
+
+  auto runJob = [&](const MeshingJobSubmission& sub,
+                    std::optional<ExperimentalMeshingJobResult>& outResult,
+                    std::optional<MeshingJobFailure>& outFailure) -> bool {
+    outResult.reset();
+    outFailure.reset();
+    const auto c1 = QObject::connect(
+      &controller, &MeshingJobController::experimentalSucceeded,
+      &controller, [&](const ExperimentalMeshingJobResult& r) { outResult = r; });
+    const auto c2 = QObject::connect(
+      &controller, &MeshingJobController::failed,
+      &controller, [&](const MeshingJobFailure& f) { outFailure = f; });
+    const auto rejection = controller.submit(sub);
+    if (rejection)
+    {
+      QObject::disconnect(c1);
+      QObject::disconnect(c2);
+      outFailure = rejection;
+      return true;
+    }
+    const bool finished = waitUntil([&] {
+      return outResult.has_value() || outFailure.has_value();
+    }, 30'000);
+    QObject::disconnect(c1);
+    QObject::disconnect(c2);
+    return finished;
+  };
+
+  auto countElements = [](const cceda::domain::MeshModel& mesh,
+                          const std::string& targetId,
+                          cceda::domain::MeshElementType type) -> std::size_t {
+    std::size_t count = 0;
+    for (const auto& el : mesh.elements)
+    {
+      if (el.type == type && mesh.elementGeometryId(el) == targetId)
+      {
+        ++count;
+      }
+    }
+    return count;
+  };
+
+  // 1. Baseline coarse mesh on the 1x1x1 mm boxes (maximumSizeMm = 0.5)
+  auto baselineSub = submissionFor("local-size-baseline", multiSnapshot);
+  baselineSub.settings.maximumSizeMm = 0.5;
+  std::optional<ExperimentalMeshingJobResult> baselineResult;
+  std::optional<MeshingJobFailure> baselineFailure;
+  if (!require(runJob(baselineSub, baselineResult, baselineFailure),
+      "baseline coarse mesh should finish")
+    || !require(baselineResult.has_value() && !baselineFailure.has_value(),
+      "baseline coarse mesh should succeed"))
+  {
+    return false;
+  }
+  const auto baselineMesh = project.currentMeshHandle();
+  const std::size_t baselineSolid1Tets = countElements(
+    *baselineMesh, solidIds[0], cceda::domain::MeshElementType::Tetrahedron4);
+  const std::size_t baselineFace2Tris = countElements(
+    *baselineMesh, faceOnSolid2, cceda::domain::MeshElementType::Triangle3);
+
+  // 2. Refined Solid 1 (0.2 mm) + Refined Face on Solid 2 (0.15 mm, transition 0.4 mm)
+  auto refinedSub = submissionFor("local-size-refined", multiSnapshot);
+  refinedSub.settings.maximumSizeMm = 0.5;
+  refinedSub.localConstraints = {
+    {cceda::domain::MeshConstraintTargetKind::Face, faceOnSolid2, 0.15, 0.4, true},
+    {cceda::domain::MeshConstraintTargetKind::Solid, solidIds[0], 0.2, 0.0, true},
+  };
+  std::optional<ExperimentalMeshingJobResult> refinedResult;
+  std::optional<MeshingJobFailure> refinedFailure;
+  if (!require(runJob(refinedSub, refinedResult, refinedFailure),
+      "locally refined mesh should finish")
+    || !require(refinedResult.has_value() && !refinedFailure.has_value(),
+      "locally refined mesh should succeed"))
+  {
+    if (refinedFailure)
+    {
+      std::cerr << refinedFailure->code.toStdString() << ": "
+                << refinedFailure->detail.toStdString() << '\n';
+    }
+    return false;
+  }
+  const auto refinedMesh = project.currentMeshHandle();
+  const std::size_t refinedSolid1Tets = countElements(
+    *refinedMesh, solidIds[0], cceda::domain::MeshElementType::Tetrahedron4);
+  const std::size_t refinedFace2Tris = countElements(
+    *refinedMesh, faceOnSolid2, cceda::domain::MeshElementType::Triangle3);
+
+  if (!require(refinedSolid1Tets > baselineSolid1Tets,
+      "Solid local size constraint should increase tetrahedra in target Solid")
+    || !require(refinedFace2Tris > baselineFace2Tris,
+      "Face local size constraint with transition should refine target Face triangles")
+    || !require(refinedResult->effectiveLocalConstraints
+        == cceda::domain::canonicalizeMeshConstraints(refinedSub.localConstraints),
+      "result should echo canonical effective local constraints"))
+  {
+    std::cerr << "Baseline solid1 tets=" << baselineSolid1Tets
+              << " refined=" << refinedSolid1Tets
+              << "; baseline face2 tris=" << baselineFace2Tris
+              << " refined=" << refinedFace2Tris << '\n';
+    return false;
+  }
+
+  // 3. Conformal multi-region mode with local Solid + Face sizing
+  auto conformalSub = submissionFor("local-size-conformal", conformalSnapshot);
+  conformalSub.mode = cceda::domain::MeshGenerationMode::ConformalMultiRegion;
+  conformalSub.settings.maximumSizeMm = 0.5;
+  conformalSub.localConstraints = {
+    {cceda::domain::MeshConstraintTargetKind::Solid, solidIds[0], 0.25, 0.3, true},
+    {cceda::domain::MeshConstraintTargetKind::Face, faceOnSolid2, 0.2, 0.0, true},
+  };
+  std::optional<ExperimentalMeshingJobResult> conformalResult;
+  std::optional<MeshingJobFailure> conformalFailure;
+  if (!require(runJob(conformalSub, conformalResult, conformalFailure),
+      "conformal locally refined mesh should finish")
+    || !require(conformalResult.has_value() && !conformalFailure.has_value(),
+      "conformal locally refined mesh should succeed"))
+  {
+    if (conformalFailure)
+    {
+      std::cerr << conformalFailure->code.toStdString() << ": "
+                << conformalFailure->detail.toStdString() << '\n';
+    }
+    return false;
+  }
+  const auto revisionBeforeBad = project.meshRevision();
+
+  // 4. Unknown target fails closed and preserves existing committed mesh
+  auto badTargetSub = submissionFor("local-size-unknown-target", multiSnapshot);
+  badTargetSub.localConstraints = {
+    {cceda::domain::MeshConstraintTargetKind::Solid, "rev1/nonexistent-solid", 1.0, 0.0, true},
+  };
+  std::optional<ExperimentalMeshingJobResult> badResult;
+  std::optional<MeshingJobFailure> badFailure;
+  return require(runJob(badTargetSub, badResult, badFailure),
+      "unknown local constraint target job should finish")
+    && require(!badResult.has_value() && badFailure.has_value()
+        && badFailure->code == "MESH_INPUT_INVALID",
+      "unknown local constraint target should fail closed with MESH_INPUT_INVALID")
+    && require(project.meshRevision() == revisionBeforeBad
+        && project.meshState() == cceda::domain::MeshState::Ready,
+      "failed local constraint job must preserve existing committed mesh");
+}
+
 int main(int argc, char* argv[])
 {
   QCoreApplication application(argc, argv);
@@ -1462,10 +1646,26 @@ int main(int argc, char* argv[])
     return EXIT_FAILURE;
   }
   const SnapshotInput multiSnapshot = snapshotInput(*multiCreated.snapshot);
+  QTemporaryDir conformalSnapshotRoot(QDir::current().filePath(
+    "cceda-controller-conformal-snapshot-XXXXXX"));
+  const auto conformalCreated = multiSnapshotService.createSnapshot({
+    multiImported.document.revision,
+    std::filesystem::path(conformalSnapshotRoot.path().toStdWString()) / "geometry",
+    32ULL * 1024ULL * 1024ULL,
+    cceda::domain::MeshGenerationMode::ConformalMultiRegion,
+  });
+  if (!conformalSnapshotRoot.isValid() || !conformalCreated.succeeded())
+  {
+    std::cerr << "Cannot create Controller conformal snapshot fixture\n";
+    return EXIT_FAILURE;
+  }
+  const SnapshotInput conformalSnapshot = snapshotInput(*conformalCreated.snapshot);
 
   const bool ok = successfulJobCommitsQualityValidMesh(
       worker, backend, snapshot)
     && multiRegionJobCommitsEverySolid(worker, backend, multiSnapshot)
+    && localSizingConstraintsRefineTargetSolidAndFace(
+      worker, backend, multiImported.document, multiSnapshot, conformalSnapshot)
     && resourceLimitedJobPreservesExistingMesh(worker, snapshot)
     && automaticRetryIsDisabledByDefault(worker, backend, snapshot)
     && retryPolicyIsBoundedAndUsesFreshWorkspace(worker, backend, snapshot)

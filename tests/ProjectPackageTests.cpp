@@ -23,6 +23,7 @@
 #include <QDir>
 #include <QFile>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -197,8 +198,12 @@ int main(int argc, char** argv)
     mesh_quality::MeshQualityColoringSelection coloring;
     coloring.metric = mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian;
     coloring.presetId = "volume-balanced/1";
+    const std::vector<domain::MeshConstraint> localConstraints{
+      {domain::MeshConstraintTargetKind::Face, solidFaceIds[0], 0.25, 0.75, true},
+      {domain::MeshConstraintTargetKind::Solid, solid->id, 0.5, 0.0, true},
+    };
     const auto snapshot = ProjectSaveSnapshot::capture(state, identity, imported.source, settings,
-      {}, {}, std::nullopt, taskHistory, coloring);
+      {}, {}, std::nullopt, taskHistory, coloring, localConstraints);
     require(bool(snapshot), "capture on owner thread");
     const auto path = temp.filePath("Roundtrip.cceda");
     auto result = saveProjectPackage(path, *snapshot, geometry, "CCEDA/test");
@@ -235,11 +240,13 @@ int main(int argc, char** argv)
       "mesh task history round-trips in mesh/task-history.json");
     require(project.qualityColoring == coloring,
       "mesh quality coloring policy round-trips in mesh/quality-coloring.json");
+    require(project.localConstraints == domain::canonicalizeMeshConstraints(localConstraints),
+      "local mesh sizing constraints round-trip in mesh/constraints.json");
 
     auto updatedSettings = settings;
     updatedSettings.resourceLimits.maximumElapsedMilliseconds = 250864;
     const auto replacement = ProjectSaveSnapshot::capture(state, identity, imported.source,
-      updatedSettings, {}, {}, std::nullopt, {}, coloring);
+      updatedSettings, {}, {}, std::nullopt, {}, coloring, localConstraints);
     require(bool(replacement), "capture changed settings for replacement");
     auto locked = ProjectZipReader::open(path, packageOptions());
     require(locked.succeeded(), "target can be held read-only");
@@ -278,6 +285,18 @@ int main(int argc, char** argv)
     });
     require(!openProjectPackage(badQuality, geometry).project,
       "quality is recomputed even when archive verification succeeds");
+    const auto badConstraints = temp.filePath("BadConstraints.cceda");
+    replacePayload(path, badConstraints, "mesh/constraints.json", [](const auto& bytes) {
+      auto obj = QJsonDocument::fromJson(bytes).object();
+      auto arr = obj.value("constraints").toArray();
+      auto first = arr.first().toObject();
+      first.insert("targetGeometryId", "rev1/nonexistent-solid");
+      arr.replace(0, first);
+      obj.insert("constraints", arr);
+      return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    });
+    require(!openProjectPackage(badConstraints, geometry).project,
+      "constraints referencing nonexistent geometry targets fail project open");
 
     domain::ProjectState empty;
     const auto emptySnapshot = ProjectSaveSnapshot::capture(empty, newProjectIdentity(), {}, {});

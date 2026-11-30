@@ -32,6 +32,8 @@ struct GmshWorkerLaunchRequest
   domain::MeshingResourceLimits resourceLimits;
   GmshWorkerJobKind jobKind = GmshWorkerJobKind::Generate;
   domain::MeshRevision targetMeshRevision = 0;
+  std::uint64_t expectedLocalConstraintCount = 0;
+  QString expectedLocalConstraintsSha256;
 };
 
 struct GmshWorkerProgress
@@ -58,6 +60,8 @@ struct GmshWorkerResult
   domain::MeshGenerationSettings effectiveSettings;
   domain::MeshingResourceLimits effectiveResourceLimits;
   std::optional<domain::MeshOptimizationRequest> effectiveOptimization;
+  std::uint64_t localConstraintCount = 0;
+  QString localConstraintsSha256;
 };
 
 struct GmshWorkerCancellation
