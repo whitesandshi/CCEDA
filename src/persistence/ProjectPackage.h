@@ -4,6 +4,7 @@
 #include "domain/GeometryHealing.h"
 #include "domain/GeometryValidation.h"
 #include "domain/MeshConstraint.h"
+#include "domain/MeshNamedGroup.h"
 #include "domain/MeshTaskHistory.h"
 #include "domain/ProjectState.h"
 #include "geometry/IGeometryHealingService.h"
@@ -56,7 +57,8 @@ public:
     std::optional<domain::GeometryValidationReport> validationReport = std::nullopt,
     domain::MeshTaskHistory taskHistory = {},
     mesh_quality::MeshQualityColoringSelection qualityColoring = {},
-    std::vector<domain::MeshConstraint> localConstraints = {});
+    std::vector<domain::MeshConstraint> localConstraints = {},
+    std::vector<domain::MeshNamedGroup> namedGroups = {});
 
 private:
   friend QString saveProjectPackage(const QString&, const ProjectSaveSnapshot&,
@@ -73,6 +75,7 @@ private:
   domain::MeshTaskHistory taskHistory_;
   mesh_quality::MeshQualityColoringSelection qualityColoring_;
   std::vector<domain::MeshConstraint> localConstraints_;
+  std::vector<domain::MeshNamedGroup> namedGroups_;
 };
 
 struct OpenedProject
@@ -90,6 +93,7 @@ struct OpenedProject
   domain::MeshTaskHistory taskHistory;
   mesh_quality::MeshQualityColoringSelection qualityColoring;
   std::vector<domain::MeshConstraint> localConstraints;
+  std::vector<domain::MeshNamedGroup> namedGroups;
   QStringList missingOptionalLogs;
   QStringList damagedUndoSnapshots;
 };

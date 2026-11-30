@@ -2,6 +2,7 @@
 
 #include "GeometryValidationPanel.h"
 #include "MeshingTaskPanel.h"
+#include "NamedGroupsPanel.h"
 #include "QualityInspectionPanel.h"
 
 #include <QtConcurrent/QtConcurrentRun>
@@ -164,7 +165,9 @@ bool MainWindow::startProjectSave(bool saveAs)
     meshTaskHistory_,
     qualityPanel_ ? qualityPanel_->coloringSelection()
                   : mesh_quality::MeshQualityColoringSelection{},
-    meshingPanel_->localConstraints());
+    meshingPanel_->localConstraints(),
+    namedGroupsPanel_ ? namedGroupsPanel_->namedGroups()
+                      : std::vector<domain::MeshNamedGroup>{});
   if (!snapshot)
   {
     QMessageBox::warning(this, tr("Project Save Failed"), tr("Could not capture the current project."));
@@ -268,6 +271,10 @@ void MainWindow::projectOpened()
   meshingPanel_->applySettings(project.settings.mode, project.settings.generation,
     project.settings.resourceLimits, project.settings.retry);
   meshingPanel_->applyLocalConstraints(project.localConstraints);
+  if (namedGroupsPanel_)
+  {
+    namedGroupsPanel_->applyNamedGroups(project.namedGroups);
+  }
   meshingPanel_->setTaskHistory(meshTaskHistory_);
   endProjectOperation();
   displayProjectGeometry();
@@ -308,6 +315,10 @@ void MainWindow::displayProjectGeometry()
   if (meshingPanel_)
   {
     meshingPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
+  }
+  if (namedGroupsPanel_)
+  {
+    namedGroupsPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
   }
   qualityPanel_->clearQuality();
   meshIssueElementIds_.clear();

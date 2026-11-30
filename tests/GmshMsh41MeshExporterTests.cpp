@@ -304,6 +304,41 @@ int main(int argc, char* argv[])
         && gmshConfBinary.exitStatus() == QProcess::NormalExit
         && gmshConfBinary.exitCode() == 0,
       "Gmsh accepts the conformal Binary MSH 4.1 file with face and interface Physical Groups");
+
+    // User-named Material (3D) and Boundary (2D) Physical Groups.
+    domain::MeshExportSettings namedSettings = settings;
+    namedSettings.namedGroups = {
+      {"Copper_Die", MeshNamedGroupKind::Material, {"r2/solid-1"}},
+      {"Heater_Top", MeshNamedGroupKind::Boundary, {"r2/solid-1/face-top-1", "r2/solid-1/face-top-2"}},
+    };
+    const QString namedAscii = temporaryDirectory.filePath("named.stage.msh");
+    expect(exporter.writeStagedMesh(
+        conformal, namedSettings, pathFromQString(namedAscii)).succeeded(),
+      "named material and boundary groups export to ASCII MSH 4.1");
+    const std::string namedText = readFile(namedAscii);
+    expect(namedText.find("\"Copper_Die\"") != std::string::npos
+        && namedText.find("\"Heater_Top\"") != std::string::npos,
+      "ASCII MSH 4.1 emits user-named Material and Boundary PhysicalNames");
+
+    QProcess gmshNamedAscii;
+    gmshNamedAscii.start(QString::fromLocal8Bit(argv[1]), {namedAscii, "-check"});
+    expect(gmshNamedAscii.waitForStarted(5000) && gmshNamedAscii.waitForFinished(15000)
+        && gmshNamedAscii.exitStatus() == QProcess::NormalExit
+        && gmshNamedAscii.exitCode() == 0,
+      "Gmsh accepts ASCII MSH 4.1 with user-named Material and Boundary Physical Groups");
+
+    domain::MeshExportSettings namedBinarySettings = namedSettings;
+    namedBinarySettings.encoding = domain::MeshExportEncoding::Binary;
+    const QString namedBinary = temporaryDirectory.filePath("named.binary.msh");
+    expect(exporter.writeStagedMesh(
+        conformal, namedBinarySettings, pathFromQString(namedBinary)).succeeded(),
+      "named material and boundary groups export to Binary MSH 4.1");
+    QProcess gmshNamedBinary;
+    gmshNamedBinary.start(QString::fromLocal8Bit(argv[1]), {namedBinary, "-check"});
+    expect(gmshNamedBinary.waitForStarted(5000) && gmshNamedBinary.waitForFinished(15000)
+        && gmshNamedBinary.exitStatus() == QProcess::NormalExit
+        && gmshNamedBinary.exitCode() == 0,
+      "Gmsh accepts Binary MSH 4.1 with user-named Material and Boundary Physical Groups");
   }
 
   domain::MeshExportSettings unsupported = settings;

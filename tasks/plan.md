@@ -403,6 +403,13 @@ The following phases address immediate debugging ergonomics, million-element mem
 - [x] Implement deterministic Gmsh SDK local size fields (`GmshWorkerSizeFields.cpp`: `Constant` + optional `Distance`/`Threshold` combined under a `Min` background field, covering `IndependentSolids` per-Solid isolation and `ConformalMultiRegion` fragments/imprinted faces, failing closed on unknown targets) and verify with real Gmsh integration tests (`application.meshing_job_controller`).
 - [x] Add collapsible Local Sizing UI in `MeshingTaskPanelConstraints.cpp` synchronized with model tree / 3D selection, settings-mismatch markers, project Save/Open, geometry-healing remapping, and Simplified Chinese translations (`ui.meshing_task_panel`, `ui.i18n`).
 
+### Phase 46: User-Named Material & Boundary Groups (`MeshNamedGroup`)
+
+- [x] Define dependency-free `domain::MeshNamedGroup` (`Material` targeting `Solid`, `Boundary` targeting `Face`, canonical ordering, bounded list validation, and `remapMeshNamedGroups` across geometry healing) with unit tests (`domain.mesh_named_group`).
+- [x] Add strict bounded `MeshNamedGroupsJson` (`cceda.mesh-named-groups/0.1`, 1 MiB budget, duplicate-key rejection) and persist optional `mesh/named-groups.json` in `ProjectPackage` (`persistence.mesh_named_groups_json`, `persistence.project_package`).
+- [x] Carry `namedGroups` in `domain::MeshExportSettings` and emit deterministic 3D Volume and 2D Surface Physical Groups in `GmshMsh41MeshExporter` (ASCII & Binary MSH 4.1, verified via Gmsh executable readback in `meshing.gmsh_msh41_mesh_exporter`).
+- [x] Add `NamedGroupsPanel` (`Groups` tab in `MainWindow`) synchronized with model tree / 3D selection, geometry-healing remapping, `.cceda` Save/Open, MSH 4.1 export, and Simplified Chinese translations (`ui.named_groups_panel`, `ui.i18n`).
+
 ## Future Expansion Considerations (Mid- to Long-Term)
 
 Capabilities below are intentionally deferred beyond the short-term engineering backlog and tracked as strategic extensions (see [`docs/roadmap.md`](../docs/roadmap.md)):

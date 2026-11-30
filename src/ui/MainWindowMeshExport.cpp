@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "MeshingTaskPanel.h"
+#include "NamedGroupsPanel.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -14,12 +15,14 @@
 namespace
 {
 cceda::domain::MeshExportSettings workbenchMeshExportSettings(
-  cceda::domain::MeshExportEncoding encoding)
+  cceda::domain::MeshExportEncoding encoding,
+  std::vector<cceda::domain::MeshNamedGroup> namedGroups)
 {
   return {
     cceda::domain::MeshExportFormatVersion{4, 1},
     encoding,
     "physical-groups",
+    std::move(namedGroups),
   };
 }
 
@@ -117,7 +120,11 @@ void MainWindow::exportCurrentMeshDialog()
     const std::filesystem::path finalPath = std::filesystem::absolute(
       std::filesystem::path(selectedPath.toStdWString())).lexically_normal();
     immediateResult = meshExportController_->start(
-      workbenchMeshExportSettings(encoding), finalPath);
+      workbenchMeshExportSettings(
+        encoding,
+        namedGroupsPanel_ ? namedGroupsPanel_->namedGroups()
+                          : std::vector<domain::MeshNamedGroup>{}),
+      finalPath);
   }
   catch (...)
   {

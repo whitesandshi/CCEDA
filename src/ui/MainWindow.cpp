@@ -3,6 +3,7 @@
 #include "GeometryTreeModel.h"
 #include "GeometryValidationPanel.h"
 #include "MeshingTaskPanel.h"
+#include "NamedGroupsPanel.h"
 #include "QualityInspectionPanel.h"
 #include "OccViewportWidget.h"
 #include "geometry/IGeometryQueryService.h"
@@ -192,6 +193,15 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
   connect(meshingPanel_, &MeshingTaskPanel::constraintTargetActivated,
           this, [this](const QString& geometryId) {
             selectTreeGeometryId(geometryId);
+          });
+  connect(namedGroupsPanel_, &NamedGroupsPanel::groupsChanged,
+          this, [this] { setProjectDirty(true); });
+  connect(namedGroupsPanel_, &NamedGroupsPanel::groupTargetsActivated,
+          this, [this](const std::vector<std::string>& ids) {
+            if (!ids.empty())
+            {
+              selectTreeGeometryId(QString::fromStdString(ids.front()));
+            }
           });
   connect(&snapshotWatcher_, &QFutureWatcher<geometry::GeometrySnapshotResult>::finished, this,
           [this] { snapshotFinished(); });
@@ -506,12 +516,14 @@ void MainWindow::createDocks(
   connect(geometryValidationPanel_, &GeometryValidationPanel::redoRepairRequested,
           this, &MainWindow::redoGeometryRepair);
   meshingPanel_ = new MeshingTaskPanel(outputTabs_);
+  namedGroupsPanel_ = new NamedGroupsPanel(outputTabs_);
   qualityPanel_ = new QualityInspectionPanel(outputTabs_);
   log_ = new QPlainTextEdit(outputTabs_);
   log_->setReadOnly(true);
   log_->setMaximumBlockCount(2000);
   outputTabs_->addTab(geometryValidationPanel_, tr("Issues"));
   outputTabs_->addTab(meshingPanel_, tr("Tasks"));
+  outputTabs_->addTab(namedGroupsPanel_, tr("Groups"));
   outputTabs_->addTab(qualityPanel_, tr("Quality"));
   outputTabs_->addTab(log_, tr("Log"));
   outputDock_->setWidget(outputTabs_);
@@ -595,6 +607,10 @@ void MainWindow::importFinished()
   committedMeshSettings_.reset();
   committedMeshConstraints_.reset();
   meshingPanel_->applyLocalConstraints({});
+  if (namedGroupsPanel_)
+  {
+    namedGroupsPanel_->applyNamedGroups({});
+  }
   meshingPanel_->setTaskHistory(meshTaskHistory_);
   projectSource_ = std::move(imported.source);
   projectIdentity_ = persistence::newProjectIdentity();
@@ -654,6 +670,27 @@ void MainWindow::showEntity(int entityIndex)
     else
     {
       meshingPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
+    }
+  }
+  if (namedGroupsPanel_)
+  {
+    if (entity.kind == domain::GeometryKind::Solid)
+    {
+      namedGroupsPanel_->setSelectedGeometryTarget(
+        domain::MeshNamedGroupKind::Material,
+        entity.id,
+        QString::fromUtf8(entity.name.c_str()));
+    }
+    else if (entity.kind == domain::GeometryKind::Face)
+    {
+      namedGroupsPanel_->setSelectedGeometryTarget(
+        domain::MeshNamedGroupKind::Boundary,
+        entity.id,
+        QString::fromUtf8(entity.name.c_str()));
+    }
+    else
+    {
+      namedGroupsPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
     }
   }
   QList<QPair<QString, QString>> values{

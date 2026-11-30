@@ -1,10 +1,13 @@
 #pragma once
 
+#include "domain/MeshNamedGroup.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cceda::domain
 {
@@ -27,6 +30,7 @@ struct MeshExportSettings
   std::optional<MeshExportFormatVersion> formatVersion;
   std::optional<MeshExportEncoding> encoding;
   std::string regionPolicyId;
+  std::vector<MeshNamedGroup> namedGroups = {};
 };
 
 [[nodiscard]] inline bool isValidMeshExportPolicyId(
@@ -63,13 +67,14 @@ struct MeshExportSettings
 }
 
 [[nodiscard]] inline bool isValidMeshExportSettings(
-  const MeshExportSettings& settings) noexcept
+  const MeshExportSettings& settings)
 {
   return settings.formatVersion.has_value()
     && settings.formatVersion->major > 0
     && settings.encoding.has_value()
     && (*settings.encoding == MeshExportEncoding::Ascii
       || *settings.encoding == MeshExportEncoding::Binary)
-    && isValidMeshExportPolicyId(settings.regionPolicyId);
+    && isValidMeshExportPolicyId(settings.regionPolicyId)
+    && isValidMeshNamedGroupList(settings.namedGroups);
 }
 }

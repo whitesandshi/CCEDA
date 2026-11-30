@@ -202,8 +202,12 @@ int main(int argc, char** argv)
       {domain::MeshConstraintTargetKind::Face, solidFaceIds[0], 0.25, 0.75, true},
       {domain::MeshConstraintTargetKind::Solid, solid->id, 0.5, 0.0, true},
     };
+    const std::vector<domain::MeshNamedGroup> namedGroups{
+      {"Heater_Top", domain::MeshNamedGroupKind::Boundary, {solidFaceIds[1], solidFaceIds[0]}},
+      {"Copper_Die", domain::MeshNamedGroupKind::Material, {solid->id}},
+    };
     const auto snapshot = ProjectSaveSnapshot::capture(state, identity, imported.source, settings,
-      {}, {}, std::nullopt, taskHistory, coloring, localConstraints);
+      {}, {}, std::nullopt, taskHistory, coloring, localConstraints, namedGroups);
     require(bool(snapshot), "capture on owner thread");
     const auto path = temp.filePath("Roundtrip.cceda");
     auto result = saveProjectPackage(path, *snapshot, geometry, "CCEDA/test");
@@ -242,6 +246,8 @@ int main(int argc, char** argv)
       "mesh quality coloring policy round-trips in mesh/quality-coloring.json");
     require(project.localConstraints == domain::canonicalizeMeshConstraints(localConstraints),
       "local mesh sizing constraints round-trip in mesh/constraints.json");
+    require(project.namedGroups == domain::canonicalizeMeshNamedGroups(namedGroups),
+      "named material and boundary groups round-trip in mesh/named-groups.json");
 
     auto updatedSettings = settings;
     updatedSettings.resourceLimits.maximumElapsedMilliseconds = 250864;

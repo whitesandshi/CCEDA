@@ -131,6 +131,8 @@ target_link_libraries(cceda_mesh_quality PUBLIC cceda_domain)
 add_library(cceda_project_settings STATIC
     src/persistence/MeshConstraintsJson.cpp
     src/persistence/MeshConstraintsJson.h
+    src/persistence/MeshNamedGroupsJson.cpp
+    src/persistence/MeshNamedGroupsJson.h
     src/persistence/MeshSettingsJson.cpp
     src/persistence/MeshSettingsJson.h
     src/persistence/MeshTaskHistoryJson.cpp
@@ -325,6 +327,8 @@ add_library(cceda_ui_widgets STATIC
     src/ui/MeshingTaskPanelConstraints.cpp
     src/ui/MeshingTaskPanelPresentation.cpp
     src/ui/MeshingTaskPanel.h
+    src/ui/NamedGroupsPanel.cpp
+    src/ui/NamedGroupsPanel.h
     src/ui/QualityInspectionPanel.cpp
     src/ui/QualityInspectionPanelPresentation.cpp
     src/ui/QualityInspectionPanelColoring.cpp
@@ -535,6 +539,21 @@ if(BUILD_TESTING)
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
 
+    add_executable(cceda_named_groups_panel_tests
+        tests/NamedGroupsPanelTests.cpp)
+    target_include_directories(cceda_named_groups_panel_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(cceda_named_groups_panel_tests PRIVATE
+        Qt6::Widgets
+        cceda_ui_widgets)
+    add_test(
+        NAME ui.named_groups_panel
+        COMMAND cceda_named_groups_panel_tests)
+    set_tests_properties(ui.named_groups_panel PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${CCEDA_QT_ROOT}/plugins"
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${CCEDA_QT_ROOT}/bin")
+
     add_executable(cceda_meshing_worker_tests
         tests/MeshingWorkerTests.cpp)
     target_link_libraries(cceda_meshing_worker_tests PRIVATE
@@ -593,6 +612,12 @@ if(BUILD_TESTING)
     add_test(NAME domain.mesh_constraint
         COMMAND cceda_mesh_constraint_tests)
 
+    add_executable(cceda_mesh_named_group_tests
+        tests/MeshNamedGroupTests.cpp)
+    target_link_libraries(cceda_mesh_named_group_tests PRIVATE cceda_domain)
+    add_test(NAME domain.mesh_named_group
+        COMMAND cceda_mesh_named_group_tests)
+
     add_executable(cceda_mesh_exporter_contract_tests
         tests/MeshExporterContractTests.cpp)
     target_link_libraries(cceda_mesh_exporter_contract_tests PRIVATE
@@ -643,6 +668,10 @@ if(BUILD_TESTING)
     add_executable(cceda_mesh_constraints_json_tests tests/MeshConstraintsJsonTests.cpp)
     target_link_libraries(cceda_mesh_constraints_json_tests PRIVATE cceda_project_settings)
     add_test(NAME persistence.mesh_constraints_json COMMAND cceda_mesh_constraints_json_tests)
+
+    add_executable(cceda_mesh_named_groups_json_tests tests/MeshNamedGroupsJsonTests.cpp)
+    target_link_libraries(cceda_mesh_named_groups_json_tests PRIVATE cceda_project_settings)
+    add_test(NAME persistence.mesh_named_groups_json COMMAND cceda_mesh_named_groups_json_tests)
 
     add_executable(cceda_mesh_task_history_json_tests tests/MeshTaskHistoryJsonTests.cpp)
     target_link_libraries(cceda_mesh_task_history_json_tests PRIVATE cceda_project_settings)

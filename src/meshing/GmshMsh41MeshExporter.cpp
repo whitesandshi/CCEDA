@@ -196,7 +196,9 @@ struct NodeClassification
   return result;
 }
 
-[[nodiscard]] ExportPlan makePlan(const domain::MeshModel& mesh)
+[[nodiscard]] ExportPlan makePlan(
+  const domain::MeshModel& mesh,
+  const std::vector<domain::MeshNamedGroup>& namedGroups)
 {
   ExportPlan plan;
   domain::MeshRegionId maxRegionId = 0;
@@ -325,6 +327,7 @@ struct NodeClassification
   std::set<domain::MeshRegionId> allRegions = surfaceRegions;
   allRegions.insert(volumeRegions.begin(), volumeRegions.end());
   std::unordered_set<std::string> usedSurfaceNames;
+  std::unordered_set<std::string> usedVolumeNames;
   for (const domain::MeshRegionId regionId : allRegions)
   {
     if (surfaceRegions.count(regionId) != 0)
@@ -335,10 +338,12 @@ struct NodeClassification
     }
     if (volumeRegions.count(regionId) != 0)
     {
+      std::string name = "region-" + std::to_string(regionId) + "-volume";
+      usedVolumeNames.insert(name);
       plan.physicalNames.push_back({
         3,
         static_cast<int>(regionId),
-        "region-" + std::to_string(regionId) + "-volume",
+        std::move(name),
       });
     }
   }
@@ -412,6 +417,75 @@ struct NodeClassification
       if (ifaceIt != interfacePhysicalTagByPair.end())
       {
         group.physicalTags.push_back(ifaceIt->second);
+      }
+    }
+  }
+
+  if (!namedGroups.empty())
+  {
+    const auto canonicalGroups = domain::canonicalizeMeshNamedGroups(namedGroups);
+    for (const domain::MeshNamedGroup& namedGroup : canonicalGroups)
+    {
+      std::unordered_set<std::string_view> targetSet;
+      targetSet.reserve(namedGroup.targetGeometryIds.size());
+      for (const std::string& id : namedGroup.targetGeometryIds)
+      {
+        targetSet.insert(id);
+      }
+
+      if (namedGroup.kind == domain::MeshNamedGroupKind::Material)
+      {
+        std::vector<ElementGroup*> matchedVolumes;
+        for (ElementGroup& group : plan.volumes)
+        {
+          if (!group.geometryId.empty() && targetSet.count(group.geometryId) != 0)
+          {
+            matchedVolumes.push_back(&group);
+          }
+        }
+        if (matchedVolumes.empty())
+        {
+          continue;
+        }
+        const int tag = allocateSurfaceTag();
+        std::string name = namedGroup.name;
+        if (!usedVolumeNames.insert(name).second)
+        {
+          name += "-tag-" + std::to_string(tag);
+          usedVolumeNames.insert(name);
+        }
+        plan.physicalNames.push_back({3, tag, std::move(name)});
+        for (ElementGroup* group : matchedVolumes)
+        {
+          group->physicalTags.push_back(tag);
+        }
+      }
+      else
+      {
+        std::vector<ElementGroup*> matchedSurfaces;
+        for (ElementGroup& group : plan.surfaces)
+        {
+          if (!group.geometryId.empty() && targetSet.count(group.geometryId) != 0)
+          {
+            matchedSurfaces.push_back(&group);
+          }
+        }
+        if (matchedSurfaces.empty())
+        {
+          continue;
+        }
+        const int tag = allocateSurfaceTag();
+        std::string name = namedGroup.name;
+        if (!usedSurfaceNames.insert(name).second)
+        {
+          name += "-tag-" + std::to_string(tag);
+          usedSurfaceNames.insert(name);
+        }
+        plan.physicalNames.push_back({2, tag, std::move(name)});
+        for (ElementGroup* group : matchedSurfaces)
+        {
+          group->physicalTags.push_back(tag);
+        }
       }
     }
   }
@@ -961,7 +1035,7 @@ application::MeshExportStageResult GmshMsh41MeshExporter::writeStagedMesh(
         "unsupported MSH export settings"};
     }
 
-    const ExportPlan plan = makePlan(mesh);
+    const ExportPlan plan = makePlan(mesh, settings.namedGroups);
     // NewOnly is an OS-guaranteed exclusive create operation.
     // Source: https://doc.qt.io/qt-6/qiodevicebase.html#OpenModeFlag-enum
     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))

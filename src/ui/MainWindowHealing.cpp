@@ -2,6 +2,7 @@
 
 #include "GeometryValidationPanel.h"
 #include "MeshingTaskPanel.h"
+#include "NamedGroupsPanel.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -292,6 +293,27 @@ void MainWindow::applyGeometryHealingOutcome(
           appendLog(tr("Local sizing constraints remapped: %1 retained, %2 dropped after geometry change")
             .arg(static_cast<qulonglong>(remapped.constraints.size()))
             .arg(static_cast<qulonglong>(remapped.droppedTargetIds.size())));
+        }
+      }
+    }
+    if (namedGroupsPanel_)
+    {
+      const auto currentGroups = namedGroupsPanel_->namedGroups();
+      if (!currentGroups.empty())
+      {
+        const domain::IdMappingSummary emptyMapping;
+        const auto remappedGroups = domain::remapMeshNamedGroups(
+          currentGroups,
+          operation ? operation->mappingSummary : emptyMapping,
+          document_);
+        namedGroupsPanel_->applyNamedGroups(remappedGroups.groups);
+        if (!remappedGroups.droppedTargetIds.empty()
+          || !remappedGroups.droppedGroupNames.empty())
+        {
+          appendLog(tr("Named groups remapped: %1 group(s) retained, %2 target(s) dropped, %3 empty group(s) removed")
+            .arg(static_cast<qulonglong>(remappedGroups.groups.size()))
+            .arg(static_cast<qulonglong>(remappedGroups.droppedTargetIds.size()))
+            .arg(static_cast<qulonglong>(remappedGroups.droppedGroupNames.size())));
         }
       }
     }

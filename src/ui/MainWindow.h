@@ -39,6 +39,7 @@ class OccViewportWidget;
 class GeometryTreeModel;
 class GeometryValidationPanel;
 class MeshingTaskPanel;
+class NamedGroupsPanel;
 class QualityInspectionPanel;
 
 class MainWindow final : public QMainWindow
@@ -152,6 +153,7 @@ private:
   GeometryTreeModel* model_ = nullptr;
   QTableWidget* properties_ = nullptr;
   MeshingTaskPanel* meshingPanel_ = nullptr;
+  NamedGroupsPanel* namedGroupsPanel_ = nullptr;
   QualityInspectionPanel* qualityPanel_ = nullptr;
   QTabWidget* outputTabs_ = nullptr;
   GeometryValidationPanel* geometryValidationPanel_ = nullptr;

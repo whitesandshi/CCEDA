@@ -32,6 +32,7 @@ project.cceda
   geometry/snapshots/<operation-id>.xbf
   mesh/settings.json
   mesh/constraints.json
+  mesh/named-groups.json
   mesh/current.meshbin
   mesh/quality.json
   mesh/task-history.json
@@ -426,6 +427,9 @@ and `-after.xbf` undo snapshots), the geometry validation report
 and 500 job summaries without raw mesh arrays), local mesh sizing constraints
 (`mesh/constraints.json`, schema `cceda.mesh-constraints/0.1`, bounded to 512 KiB
 and 1,000 canonical Solid/Face constraints verified against loaded geometry targets),
+named material and boundary groups (`mesh/named-groups.json`, schema
+`cceda.mesh-named-groups/0.1`, bounded to 1 MiB and 1,000 canonical `(kind, name)`
+groups),
 and non-uniform mesh quality
 coloring selections (`mesh/quality-coloring.json`, schema
 `cceda.mesh-quality-coloring/0.1`, bounded to 16 KiB) are persisted when non-empty

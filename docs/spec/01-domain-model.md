@@ -156,6 +156,13 @@ Local sizing constraints (`MeshConstraint`):
 - `enabled`: boolean flag allowing users to toggle a constraint without deleting it.
 - Across committed geometry healing or undo/redo, `remapMeshConstraints` performs best-effort remapping via `IdMappingSummary`, retaining the finer size on target collisions and reporting dropped unmapped targets.
 
+Named material and boundary groups (`MeshNamedGroup`):
+
+- `name`: user-authored bounded group name (`<= 128` bytes, no leading/trailing whitespace, control characters, or quotes).
+- `kind`: `Material` (targeting `Solid` `GeometryId`s, exported as 3D Volume Physical Groups) or `Boundary` (targeting `Face` `GeometryId`s, exported as 2D Surface Physical Groups).
+- `targetGeometryIds`: non-empty, deduplicated, canonicalized list of `GeometryId`s (`<= 10,000` per group; at most `1,000` groups with unique `(kind, name)` keys).
+- Across committed geometry healing or undo/redo, `remapMeshNamedGroups` performs best-effort remapping via `IdMappingSummary` (including 1-to-many splits), dropping unmapped targets and any group whose target list becomes empty.
+
 ### 7.1 Export Settings
 
 Export settings are dependency-free typed values and have no implementation

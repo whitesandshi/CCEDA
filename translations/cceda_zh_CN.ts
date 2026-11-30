@@ -2679,4 +2679,109 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <translation>否</translation>
     </message>
 </context>
+<context>
+    <name>cceda::ui::NamedGroupsPanel</name>
+    <message>
+        <source>Material (Solid)</source>
+        <translation>材料域 (实体)</translation>
+    </message>
+    <message>
+        <source>Boundary (Face)</source>
+        <translation>边界面 (面)</translation>
+    </message>
+    <message>
+        <source>Named group kind</source>
+        <translation>命名分组类型</translation>
+    </message>
+    <message>
+        <source>Named group name</source>
+        <translation>命名分组名称</translation>
+    </message>
+    <message>
+        <source>Group name (e.g. Copper_Die, Heater_Top)</source>
+        <translation>分组名称（如 Copper_Die、Heater_Top）</translation>
+    </message>
+    <message>
+        <source>Create / Add Target</source>
+        <translation>创建 / 添加目标</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>移除</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <source>Target: select a Solid or Face in the Model tree or 3D view</source>
+        <translation>目标：在模型树或 3D 视图中选择实体或面</translation>
+    </message>
+    <message>
+        <source>Named material and boundary groups table</source>
+        <translation>命名材料域与边界面分组表</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>名称</translation>
+    </message>
+    <message>
+        <source>Kind</source>
+        <translation>类型</translation>
+    </message>
+    <message>
+        <source>Targets</source>
+        <translation>目标</translation>
+    </message>
+    <message>
+        <source>Target: %1 (%2)</source>
+        <translation>目标：%1（%2）</translation>
+    </message>
+    <message>
+        <source>Invalid group name.</source>
+        <translation>分组名称无效。</translation>
+    </message>
+    <message>
+        <source>Select a matching Solid (Material) or Face (Boundary) target.</source>
+        <translation>请选择匹配的实体（材料域）或面（边界面）目标。</translation>
+    </message>
+    <message>
+        <source>Maximum targets per group reached.</source>
+        <translation>已达到单个分组的最大目标数量上限。</translation>
+    </message>
+    <message>
+        <source>Maximum number of named groups reached.</source>
+        <translation>已达到命名分组的最大数量上限。</translation>
+    </message>
+    <message>
+        <source>%1 (%2)</source>
+        <translation>%1（%2）</translation>
+    </message>
+</context>
+<context>
+    <name>cceda::ui::MainWindow</name>
+    <message>
+        <source>Groups</source>
+        <translation>分组</translation>
+    </message>
+    <message>
+        <source>Named groups remapped: %1 group(s) retained, %2 target(s) dropped, %3 empty group(s) removed</source>
+        <translation>命名分组已重映射：保留 %1 个分组，丢弃 %2 个目标，移除 %3 个空分组</translation>
+    </message>
+</context>
+<context>
+    <name>QObject</name>
+    <message>
+        <source>The named material and boundary groups are invalid or exceed limits.</source>
+        <translation>命名材料域与边界面分组无效或超出限制。</translation>
+    </message>
+    <message>
+        <source>The stored named material and boundary groups could not be read.</source>
+        <translation>无法读取已保存的命名材料域与边界面分组。</translation>
+    </message>
+    <message>
+        <source>The stored named material and boundary groups are invalid.</source>
+        <translation>已保存的命名材料域与边界面分组无效。</translation>
+    </message>
+</context>
 </TS>

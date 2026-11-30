@@ -4,6 +4,7 @@
 #include "geometry/IGeometryService.h"
 #include "meshing/MeshBinaryCodec.h"
 #include "persistence/MeshConstraintsJson.h"
+#include "persistence/MeshNamedGroupsJson.h"
 #include "persistence/MeshTaskHistoryJson.h"
 #include "persistence/ProjectMeshQuality.h"
 #include "persistence/ProjectZipArchive.h"
@@ -96,11 +97,14 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   std::optional<domain::GeometryValidationReport> validationReport,
   domain::MeshTaskHistory taskHistory,
   mesh_quality::MeshQualityColoringSelection qualityColoring,
-  std::vector<domain::MeshConstraint> localConstraints)
+  std::vector<domain::MeshConstraint> localConstraints,
+  std::vector<domain::MeshNamedGroup> namedGroups)
 {
   if (!state.isOwnerThread() || ((state.geometryRevision() > 0) != bool(source.workspace))
     || !domain::isValidMeshConstraintList(localConstraints)
-    || (state.geometryRevision() == 0 && !localConstraints.empty()))
+    || (state.geometryRevision() == 0 && !localConstraints.empty())
+    || !domain::isValidMeshNamedGroupList(namedGroups)
+    || (state.geometryRevision() == 0 && !namedGroups.empty()))
   { return {}; }
   ProjectSaveSnapshot snapshot;
   snapshot.identity_ = identity;
@@ -115,6 +119,7 @@ std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(
   snapshot.taskHistory_ = std::move(taskHistory);
   snapshot.qualityColoring_ = std::move(qualityColoring);
   snapshot.localConstraints_ = domain::canonicalizeMeshConstraints(std::move(localConstraints));
+  snapshot.namedGroups_ = domain::canonicalizeMeshNamedGroups(std::move(namedGroups));
   return snapshot;
 }
 
@@ -158,6 +163,13 @@ QString saveProjectPackage(const QString& path, const ProjectSaveSnapshot& snaps
     if (!constraints.succeeded())
     { return QObject::tr("The local mesh sizing constraints are invalid or exceed limits."); }
     addBytes(ConstraintsPath, "mesh-constraints", constraints.bytes);
+  }
+  if (!snapshot.namedGroups_.empty())
+  {
+    const auto namedGroups = writeMeshNamedGroupsJson(snapshot.namedGroups_);
+    if (!namedGroups.succeeded())
+    { return QObject::tr("The named material and boundary groups are invalid or exceed limits."); }
+    addBytes(NamedGroupsPath, "mesh-named-groups", namedGroups.bytes);
   }
   if (!snapshot.taskHistory_.entries.empty())
   {
@@ -311,7 +323,7 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
   { return {{}, QObject::tr("The project metadata, revisions, or settings are invalid.")}; }
 
   constexpr std::array supportedPaths{ProjectPath, HistoryPath, ReportPath, SettingsPath,
-    ConstraintsPath, TaskHistoryPath, QualityColoringPath, SourcePath, XcafPath, MeshPath, QualityPath};
+    ConstraintsPath, NamedGroupsPath, TaskHistoryPath, QualityColoringPath, SourcePath, XcafPath, MeshPath, QualityPath};
   for (const auto& entry : manifest.entries)
   {
     const bool isUndoSnapshot = entry.role == "undo-snapshot"
@@ -341,6 +353,16 @@ ProjectOpenResult openProjectPackage(const QString& path, const geometry::IProje
     if (!decodedConstraints.succeeded())
     { return {{}, QObject::tr("The stored local mesh sizing constraints are invalid.")}; }
     project.localConstraints = *decodedConstraints.constraints;
+  }
+  if (entryFor(manifest, NamedGroupsPath) != nullptr)
+  {
+    const auto groupsBytes = loadBytes(archive, NamedGroupsPath, MaximumMeshNamedGroupsJsonBytes);
+    if (!groupsBytes)
+    { return {{}, QObject::tr("The stored named material and boundary groups could not be read.")}; }
+    const auto decodedGroups = readMeshNamedGroupsJson(*groupsBytes);
+    if (!decodedGroups.succeeded())
+    { return {{}, QObject::tr("The stored named material and boundary groups are invalid.")}; }
+    project.namedGroups = *decodedGroups.groups;
   }
   if (entryFor(manifest, TaskHistoryPath) != nullptr)
   {

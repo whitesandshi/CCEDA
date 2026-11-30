@@ -321,6 +321,12 @@ Desktop smoke results are recorded in [manual acceptance](../docs/spec/05-manual
 - [x] Implement Gmsh SDK `Constant` + optional `Distance`/`Threshold` + `Min` local size fields in `GmshWorkerSizeFields.cpp` and verify Independent & Conformal refinement + fail-closed unknown targets in `application.meshing_job_controller`.
 - [x] Add collapsible Local Sizing controls in `MeshingTaskPanelConstraints.cpp`, wire tree/3D selection, settings mismatch, Save/Open, healing remap, `zh_CN` translations, and `ui.meshing_task_panel` tests.
 
+### 8. User-Named Material & Boundary Groups (`MeshNamedGroup`)
+- [x] Add dependency-free `src/domain/MeshNamedGroup.h` (`Material`/`Boundary` kinds, bounded names/targets, canonical sorting, validation, healing remap) and `domain.mesh_named_group` tests.
+- [x] Add strict `MeshNamedGroupsJson` (`cceda.mesh-named-groups/0.1`) codec and optional `mesh/named-groups.json` persistence in `ProjectPackage` (`persistence.mesh_named_groups_json`, `persistence.project_package`).
+- [x] Carry `namedGroups` in `MeshExportSettings` and emit 3D/2D Physical Groups in `GmshMsh41MeshExporter` (ASCII & Binary, verified with Gmsh readback).
+- [x] Add `NamedGroupsPanel` (`Groups` tab), wire tree/3D selection, healing remap, `.cceda` Save/Open, MSH 4.1 export, `zh_CN` translations, and `ui.named_groups_panel` tests.
+
 ---
 
 ## Future Expansion Considerations (Mid- to Long-Term)
