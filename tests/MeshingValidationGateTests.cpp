@@ -159,5 +159,64 @@ int main()
       "stale validation report from an older geometry revision does not block");
   }
 
+  // Non-solid surface Part open-shell errors do not block valid Solids,
+  // while open-shell errors inside a Solid still block that Solid.
+  {
+    auto doc = makeDocument(2, 0);
+    GeometryEntity nonSolidPart;
+    nonSolidPart.id = "non-solid-part";
+    nonSolidPart.kind = GeometryKind::Part;
+    doc.entities.push_back(nonSolidPart);
+
+    GeometryEntity nonSolidShell;
+    nonSolidShell.id = "non-solid-part/shell/1";
+    nonSolidShell.parentId = "non-solid-part";
+    nonSolidShell.kind = GeometryKind::Shell;
+    doc.entities.push_back(nonSolidShell);
+
+    GeometryValidationReport report;
+    report.revision = 3;
+    report.status = GeometryValidationReportStatus::Completed;
+    GeometryIssue surfaceOpenShell;
+    surfaceOpenShell.code = "GEO_OPEN_SHELL";
+    surfaceOpenShell.severity = GeometryIssueSeverity::Error;
+    surfaceOpenShell.targetId = "non-solid-part/shell/1";
+    report.issues.push_back(surfaceOpenShell);
+
+    const auto ind = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::IndependentSolids);
+    const auto conf = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::ConformalMultiRegion);
+    expect(ind.status == MeshingGateStatus::Allowed && ind.blockedTargetIds.empty(),
+      "non-solid surface part errors must not block independent meshing");
+    expect(conf.status == MeshingGateStatus::Allowed && conf.blockedTargetIds.empty(),
+      "non-solid surface part errors must not block conformal meshing");
+
+    GeometryEntity solidChildShell;
+    solidChildShell.id = "solid-valid-1/shell/1";
+    solidChildShell.parentId = "solid-valid-1";
+    solidChildShell.kind = GeometryKind::Shell;
+    doc.entities.push_back(solidChildShell);
+
+    GeometryIssue solidOpenShell;
+    solidOpenShell.code = "GEO_OPEN_SHELL";
+    solidOpenShell.severity = GeometryIssueSeverity::Error;
+    solidOpenShell.targetId = "solid-valid-1/shell/1";
+    report.issues.push_back(solidOpenShell);
+
+    const auto indWithSolidErr = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::IndependentSolids);
+    const auto confWithSolidErr = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::ConformalMultiRegion);
+    expect(indWithSolidErr.status == MeshingGateStatus::ConfirmSkipBlockedSolids
+        && indWithSolidErr.blockedTargetIds.size() == 1
+        && indWithSolidErr.blockedTargetIds.front() == "solid-valid-1",
+      "open-shell error inside a participating Solid must block that Solid in independent mode");
+    expect(confWithSolidErr.status == MeshingGateStatus::BlockedConformalError
+        && confWithSolidErr.blockedTargetIds.size() == 1
+        && confWithSolidErr.blockedTargetIds.front() == "solid-valid-1",
+      "open-shell error inside a participating Solid must block conformal mode");
+  }
+
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

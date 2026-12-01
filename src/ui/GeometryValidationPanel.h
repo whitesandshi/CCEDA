@@ -50,6 +50,7 @@ private:
   void startCheck();
   void checkFinished();
   void updateRepairButtons();
+  [[nodiscard]] std::optional<domain::GeometryIssue> selectedIssue() const;
 
   std::shared_ptr<const geometry::IGeometryValidationService> service_;
   QFutureWatcher<domain::GeometryValidationReport> watcher_;
@@ -60,6 +61,7 @@ private:
   QPushButton* redoRepairButton_ = nullptr;
   ReportModel* model_ = nullptr;
   IssueModel* issueModel_ = nullptr;
+  QTableView* solidTable_ = nullptr;
   QTableView* issuesTable_ = nullptr;
   domain::GeometryValidationReport latestReport_;
   domain::GeometryRevision revision_ = 0;

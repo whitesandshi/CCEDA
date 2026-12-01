@@ -150,6 +150,18 @@ int main(int argc, char** argv)
     if (!imported.geometry.success) { std::cerr << imported.geometry.message << '\n'; }
     require(imported.geometry.success && QFile::remove(step),
       "import retained the source before the external file was deleted");
+    require(imported.sourceStagingMs.has_value() && *imported.sourceStagingMs >= 0.0
+      && imported.geometry.timings.totalMs.has_value()
+      && *imported.geometry.timings.totalMs >= 0.0
+      && imported.geometry.timings.stepReadFileMs.has_value(),
+      "importProjectStep records source staging and geometry import timings");
+    {
+      const auto missingImport = importProjectStep(temp.filePath("DoesNotExist.step"), geometry);
+      require(!missingImport.geometry.success
+        && missingImport.sourceStagingMs.has_value() && *missingImport.sourceStagingMs >= 0.0
+        && !missingImport.geometry.timings.stepReadFileMs.has_value(),
+        "failed source staging still records sourceStagingMs without invoking ReadFile");
+    }
     require(!imported.geometry.document.sourceLengthUnits.empty()
       && imported.geometry.document.sourceLengthUnits.front().millimetersPerUnit == 1.0,
       "millimeter STEP source units and conversion are recorded");

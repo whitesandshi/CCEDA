@@ -1736,6 +1736,62 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <source>Local sizing constraints remapped: %1 retained, %2 dropped after geometry change</source>
         <translation>几何变更后已重映射局部尺寸约束：保留 %1 项，移除 %2 项</translation>
     </message>
+    <message>
+        <source>STEP import timings (total: %1 ms):</source>
+        <translation>STEP 导入耗时切片（总计：%1 ms）：</translation>
+    </message>
+    <message>
+        <source>STEP import timings [failed] (total: %1 ms):</source>
+        <translation>STEP 导入耗时切片 [失败]（总计：%1 ms）：</translation>
+    </message>
+    <message>
+        <source>Source staging &amp; SHA-256</source>
+        <translation>源文件留存与 SHA-256</translation>
+    </message>
+    <message>
+        <source>STEP ReadFile</source>
+        <translation>STEP 文件读取 (ReadFile)</translation>
+    </message>
+    <message>
+        <source>XCAF Transfer &amp; units</source>
+        <translation>XCAF 转换与单位提取</translation>
+    </message>
+    <message>
+        <source>Domain conversion</source>
+        <translation>自有数据结构转换</translation>
+    </message>
+    <message>
+        <source>XCAF traversal &amp; topology</source>
+        <translation>XCAF 遍历与拓扑收集</translation>
+    </message>
+    <message>
+        <source>B-Rep check &amp; volume</source>
+        <translation>B-Rep 有效性检查与体积计算</translation>
+    </message>
+    <message>
+        <source>Pre-tessellation</source>
+        <translation>后台预三角化</translation>
+    </message>
+    <message>
+        <source>Domain entities &amp; bounds</source>
+        <translation>领域实体与包围盒构建</translation>
+    </message>
+    <message>
+        <source>Repository activate</source>
+        <translation>仓库激活</translation>
+    </message>
+    <message>
+        <source>UI tree &amp; viewport display</source>
+        <translation>UI 模型树与 3D 视口展示</translation>
+    </message>
+    <message>
+        <source>Model tree populate</source>
+        <translation>模型树构建</translation>
+    </message>
+    <message>
+        <source>3D viewport display</source>
+        <translation>3D 视口渲染展示</translation>
+    </message>
 </context>
 <context>
     <name>cceda::ui::MeshingTaskPanel</name>

@@ -17,6 +17,7 @@
 #include <TDocStd_Application.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -79,12 +80,21 @@ OccGeometryService::OccGeometryService(std::shared_ptr<OccGeometryRepository> re
 domain::GeometryImportResult OccGeometryService::importStep(const std::filesystem::path& path,
   const std::string& sourceName)
 {
+  const auto totalStart = std::chrono::steady_clock::now();
+  const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+  };
   domain::GeometryImportResult result;
+  const auto finish = [&](domain::GeometryImportResult&& res) {
+    res.timings.totalMs = elapsedMs(totalStart);
+    return std::move(res);
+  };
   if (!std::filesystem::is_regular_file(path))
   {
     result.errorCode = "GEOMETRY_FILE_NOT_READABLE";
     result.message = "The selected STEP file is not readable.";
-    return result;
+    return finish(std::move(result));
   }
 
   try
@@ -101,43 +111,56 @@ domain::GeometryImportResult OccGeometryService::importStep(const std::filesyste
     reader.SetPropsMode(true);
 
     const std::string utf8Path = path.u8string();
-    if (reader.ReadFile(utf8Path.c_str()) != IFSelect_RetDone)
+    const auto readStart = std::chrono::steady_clock::now();
+    const IFSelect_ReturnStatus readStatus = reader.ReadFile(utf8Path.c_str());
+    result.timings.stepReadFileMs = elapsedMs(readStart);
+    if (readStatus != IFSelect_RetDone)
     {
       result.errorCode = "GEOMETRY_STEP_READ_FAILED";
       result.message = "Open CASCADE could not read the STEP file.";
-      return result;
+      return finish(std::move(result));
     }
+    const auto transferStart = std::chrono::steady_clock::now();
     if (!reader.Transfer(document))
     {
+      result.timings.xcafTransferMs = elapsedMs(transferStart);
       result.errorCode = "GEOMETRY_XCAF_TRANSFER_FAILED";
       result.message = "The STEP model could not be transferred into XCAF.";
-      return result;
+      return finish(std::move(result));
     }
 
     auto units = sourceUnits(reader.ChangeReader());
+    result.timings.xcafTransferMs = elapsedMs(transferStart);
+
+    const auto conversionStart = std::chrono::steady_clock::now();
     auto prepared = describeOccXcafDocument(
       document,
       repository_->nextRevision(),
       sourceName.empty() ? path.filename().u8string() : sourceName,
       std::move(units),
-      true);
+      true,
+      &result.timings);
     if (!prepared)
     {
+      result.timings.domainConversionMs = elapsedMs(conversionStart);
       result.errorCode = "GEOMETRY_NO_DISPLAYABLE_SHAPES";
       result.message = "The STEP file contains no displayable geometry.";
-      return result;
+      return finish(std::move(result));
     }
     result.document = prepared->document;
+    const auto activateStart = std::chrono::steady_clock::now();
     activate(std::move(prepared));
+    result.timings.repositoryActivateMs = elapsedMs(activateStart);
+    result.timings.domainConversionMs = elapsedMs(conversionStart);
     result.success = true;
-    return result;
+    return finish(std::move(result));
   }
   catch (const Standard_Failure& failure)
   {
     result.errorCode = "GEOMETRY_OCC_FAILURE";
     result.message = failure.what() != nullptr ? failure.what()
                                                : "Open CASCADE reported an error.";
-    return result;
+    return finish(std::move(result));
   }
 }
 

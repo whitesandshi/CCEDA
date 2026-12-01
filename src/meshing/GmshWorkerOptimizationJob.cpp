@@ -58,6 +58,54 @@ void drainGmshLogger(std::vector<std::string>& sink)
   }
 }
 
+GmshLoggerScope::GmshLoggerScope(std::vector<std::string>& sink)
+  : sink_(sink)
+{
+  try
+  {
+    gmsh::logger::start();
+    active_ = true;
+  }
+  catch (...)
+  {
+  }
+}
+
+GmshLoggerScope::~GmshLoggerScope()
+{
+  finish(nullptr);
+}
+
+void GmshLoggerScope::finish(QString* outFirstError)
+{
+  if (!active_)
+  {
+    return;
+  }
+  active_ = false;
+  const std::size_t beforeCount = sink_.size();
+  drainGmshLogger(sink_);
+  if (outFirstError != nullptr && outFirstError->isEmpty())
+  {
+    for (std::size_t i = beforeCount; i < sink_.size(); ++i)
+    {
+      const std::string& line = sink_[i];
+      if (line.rfind("Error: ", 0) == 0 && line.rfind("Error: ---", 0) != 0)
+      {
+        *outFirstError = QString::fromStdString(line.substr(7));
+        break;
+      }
+    }
+  }
+  try
+  {
+    gmsh::logger::stop();
+  }
+  catch (...)
+  {
+  }
+}
+
 bool GmshNodeCoordinateLookup::populate(QString& error)
 {
   std::vector<std::size_t> nodeTags;

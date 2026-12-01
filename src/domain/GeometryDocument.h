@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,11 +83,25 @@ struct GeometryDocument
   std::vector<SourceLengthUnit> sourceLengthUnits;
 };
 
+struct GeometryImportTimings
+{
+  std::optional<double> stepReadFileMs;
+  std::optional<double> xcafTransferMs;
+  std::optional<double> domainConversionMs;
+  std::optional<double> xcafTraversalMs;
+  std::optional<double> partAnalysisMs;
+  std::optional<double> preTessellationMs;
+  std::optional<double> domainMaterializationMs;
+  std::optional<double> repositoryActivateMs;
+  std::optional<double> totalMs;
+};
+
 struct GeometryImportResult
 {
   bool success = false;
   GeometryDocument document;
   std::string errorCode;
   std::string message;
+  GeometryImportTimings timings;
 };
 }

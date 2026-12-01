@@ -24,6 +24,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -132,6 +133,23 @@ int main(int argc, char** argv)
   if (!result.success)
   {
     std::cerr << result.errorCode << ": " << result.message << '\n';
+    return 1;
+  }
+
+  const auto validTiming = [](const std::optional<double>& value) {
+    return value.has_value() && std::isfinite(*value) && *value >= 0.0;
+  };
+  if (!validTiming(result.timings.stepReadFileMs)
+      || !validTiming(result.timings.xcafTransferMs)
+      || !validTiming(result.timings.domainConversionMs)
+      || !validTiming(result.timings.xcafTraversalMs)
+      || !validTiming(result.timings.partAnalysisMs)
+      || !validTiming(result.timings.preTessellationMs)
+      || !validTiming(result.timings.domainMaterializationMs)
+      || !validTiming(result.timings.repositoryActivateMs)
+      || !validTiming(result.timings.totalMs))
+  {
+    std::cerr << "Successful STEP import must populate all import timing slices.\n";
     return 1;
   }
 
@@ -361,6 +379,42 @@ int main(int argc, char** argv)
         || invalidSolids != 1)
     {
       std::cerr << "Multi-instance assembly valid/invalid Solid counts mismatch.\n";
+      return 1;
+    }
+  }
+
+  // Verify partial timings are recorded on failed STEP imports.
+  {
+    const auto missingResult = service->importStep(
+      std::filesystem::temp_directory_path() / "cceda_nonexistent_timing_test.step");
+    if (missingResult.success
+        || missingResult.errorCode != "GEOMETRY_FILE_NOT_READABLE"
+        || !validTiming(missingResult.timings.totalMs)
+        || missingResult.timings.stepReadFileMs.has_value()
+        || missingResult.timings.xcafTransferMs.has_value()
+        || missingResult.timings.domainConversionMs.has_value())
+    {
+      std::cerr << "Unreadable STEP failure must record totalMs without unexecuted slices.\n";
+      return 1;
+    }
+
+    const std::filesystem::path badStepPath =
+      std::filesystem::temp_directory_path() / "cceda_invalid_timing_test.step";
+    {
+      std::ofstream out(badStepPath, std::ios::binary | std::ios::trunc);
+      out << "NOT A VALID STEP FILE\n";
+    }
+    const auto badStepResult = service->importStep(badStepPath);
+    std::filesystem::remove(badStepPath);
+    if (badStepResult.success
+        || badStepResult.errorCode != "GEOMETRY_STEP_READ_FAILED"
+        || !validTiming(badStepResult.timings.stepReadFileMs)
+        || !validTiming(badStepResult.timings.totalMs)
+        || badStepResult.timings.xcafTransferMs.has_value()
+        || badStepResult.timings.domainConversionMs.has_value()
+        || badStepResult.timings.repositoryActivateMs.has_value())
+    {
+      std::cerr << "Invalid STEP failure must record stepReadFileMs and totalMs only.\n";
       return 1;
     }
   }

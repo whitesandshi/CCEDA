@@ -3,34 +3,57 @@
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccXcafHelpers.h"
 
+#include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Result.hxx>
+#include <BRepGProp.hxx>
+#include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
 #include <BRepTools_ReShape.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom_Curve.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_Surface.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <QUuid>
+#include <ShapeAnalysis_FreeBounds.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeExtend_Status.hxx>
+#include <ShapeFix_Face.hxx>
 #include <ShapeFix_FixSmallFace.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <ShapeFix_Wire.hxx>
 #include <Standard_Failure.hxx>
 #include <TDF_Label.hxx>
 #include <TDF_Tool.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
@@ -177,6 +200,447 @@ struct ActionApplyResult
   std::string detail;
 };
 
+occ::handle<Geom_Surface> unwrapPeriodicBasisSurface(const occ::handle<Geom_Surface>& surf)
+{
+  occ::handle<Geom_Surface> basis = surf;
+  while (!basis.IsNull())
+  {
+    const auto trimmed = occ::down_cast<Geom_RectangularTrimmedSurface>(basis);
+    if (trimmed.IsNull())
+    {
+      break;
+    }
+    basis = trimmed->BasisSurface();
+  }
+  if (!basis.IsNull() && basis.get() != surf.get() &&
+      (basis->IsUPeriodic() || basis->IsVPeriodic()))
+  {
+    return basis;
+  }
+  return {};
+}
+
+bool resultHasCheckError(const occ::handle<BRepCheck_Result>& res)
+{
+  if (res.IsNull())
+  {
+    return false;
+  }
+  for (const auto status : res->Status())
+  {
+    if (status != BRepCheck_NoError)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool faceHasCheckErrors(const BRepCheck_Analyzer& chk, const TopoDS_Face& face)
+{
+  if (resultHasCheckError(chk.Result(face)))
+  {
+    return true;
+  }
+  for (TopExp_Explorer wexp(face, TopAbs_WIRE); wexp.More(); wexp.Next())
+  {
+    if (resultHasCheckError(chk.Result(wexp.Current())))
+    {
+      return true;
+    }
+  }
+  for (TopExp_Explorer eexp(face, TopAbs_EDGE); eexp.More(); eexp.Next())
+  {
+    if (resultHasCheckError(chk.Result(eexp.Current())))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isValidSolidShape(const TopoDS_Shape& shape)
+{
+  return !shape.IsNull() && shape.ShapeType() == TopAbs_SOLID &&
+         BRepCheck_Analyzer(shape, true, true).IsValid();
+}
+
+void configureWirePeriodicFix(ShapeFix_Shape& fixer)
+{
+  if (const auto wireTool = fixer.FixWireTool(); !wireTool.IsNull())
+  {
+    wireTool->FixEdgeCurvesMode() = 1;
+    wireTool->FixAddPCurveMode() = 1;
+    wireTool->FixSeamMode() = 1;
+    wireTool->FixShiftedMode() = 1;
+    wireTool->FixLackingMode() = 1;
+  }
+}
+
+TopoDS_Face rebuildFaultyPeriodicFace(const TopoDS_Face& origFace, double tol)
+{
+  if (origFace.IsNull())
+  {
+    return origFace;
+  }
+
+  TopLoc_Location faceLoc;
+  const occ::handle<Geom_Surface> surf = BRep_Tool::Surface(origFace, faceLoc);
+  occ::handle<Geom_Surface> basis = unwrapPeriodicBasisSurface(surf);
+  if (basis.IsNull())
+  {
+    return origFace;
+  }
+  if (!faceLoc.IsIdentity())
+  {
+    basis = occ::down_cast<Geom_Surface>(basis->Transformed(faceLoc.Transformation()));
+    if (basis.IsNull())
+    {
+      return origFace;
+    }
+  }
+
+  NCollection_DataMap<TopoDS_Shape, TopoDS_Edge, TopTools_ShapeMapHasher> rebuiltEdges;
+  std::vector<TopoDS_Wire> wires;
+  for (TopExp_Explorer wexp(origFace, TopAbs_WIRE); wexp.More(); wexp.Next())
+  {
+    BRepBuilderAPI_MakeWire mw;
+    bool anyEdgeAdded = false;
+
+    for (TopExp_Explorer eexp(wexp.Current(), TopAbs_EDGE); eexp.More(); eexp.Next())
+    {
+      const TopoDS_Edge origEdge = TopoDS::Edge(eexp.Current());
+      if (BRep_Tool::Degenerated(origEdge))
+      {
+        mw.Add(origEdge);
+        anyEdgeAdded = true;
+        continue;
+      }
+
+      const TopoDS_Shape edgeKey = origEdge.Oriented(TopAbs_FORWARD);
+      TopoDS_Edge rebuiltEdge;
+      if (rebuiltEdges.IsBound(edgeKey))
+      {
+        rebuiltEdge = rebuiltEdges.Find(edgeKey);
+      }
+      else
+      {
+        TopLoc_Location edgeLoc;
+        double first = 0.0;
+        double last = 0.0;
+        const occ::handle<Geom_Curve> origCurve =
+          BRep_Tool::Curve(TopoDS::Edge(edgeKey), edgeLoc, first, last);
+        if (origCurve.IsNull())
+        {
+          return origFace;
+        }
+        occ::handle<Geom_Curve> worldCurve = origCurve;
+        if (!edgeLoc.IsIdentity())
+        {
+          worldCurve = occ::down_cast<Geom_Curve>(origCurve->Transformed(edgeLoc.Transformation()));
+          if (worldCurve.IsNull())
+          {
+            return origFace;
+          }
+        }
+        TopoDS_Vertex vFirst;
+        TopoDS_Vertex vLast;
+        TopExp::Vertices(TopoDS::Edge(edgeKey), vFirst, vLast);
+        BRepBuilderAPI_MakeEdge mkEdge = (!vFirst.IsNull() && !vLast.IsNull())
+          ? BRepBuilderAPI_MakeEdge(worldCurve, vFirst, vLast, first, last)
+          : BRepBuilderAPI_MakeEdge(worldCurve, first, last);
+        if (!mkEdge.IsDone() && !vFirst.IsNull() && !vLast.IsNull())
+        {
+          mkEdge = BRepBuilderAPI_MakeEdge(worldCurve, vFirst, vLast);
+        }
+        if (!mkEdge.IsDone())
+        {
+          mkEdge = BRepBuilderAPI_MakeEdge(worldCurve, first, last);
+        }
+        if (!mkEdge.IsDone())
+        {
+          return origFace;
+        }
+        rebuiltEdge = mkEdge.Edge();
+        rebuiltEdges.Bind(edgeKey, rebuiltEdge);
+      }
+
+      mw.Add(TopoDS::Edge(rebuiltEdge.Oriented(origEdge.Orientation())));
+      anyEdgeAdded = true;
+    }
+
+    if (!anyEdgeAdded || !mw.IsDone())
+    {
+      return origFace;
+    }
+    wires.push_back(mw.Wire());
+  }
+
+  if (wires.empty())
+  {
+    return origFace;
+  }
+
+  BRepBuilderAPI_MakeFace mkFace(basis, wires.front(), true);
+  for (std::size_t i = 1; i < wires.size(); ++i)
+  {
+    mkFace.Add(wires[i]);
+  }
+  if (!mkFace.IsDone())
+  {
+    return origFace;
+  }
+
+  TopoDS_Shape newFaceShape = mkFace.Shape();
+  newFaceShape.Orientation(origFace.Orientation());
+
+  ShapeFix_Shape defaultFix(newFaceShape);
+  defaultFix.Perform();
+  const TopoDS_Shape defaultRes = defaultFix.Shape();
+  if (!defaultRes.IsNull() && defaultRes.ShapeType() == TopAbs_FACE &&
+      BRepCheck_Analyzer(defaultRes, true, true).IsValid())
+  {
+    return TopoDS::Face(defaultRes);
+  }
+
+  ShapeFix_Shape fixShape(newFaceShape);
+  fixShape.SetPrecision(tol);
+  fixShape.SetMinTolerance(std::min(1.0e-7, tol));
+  fixShape.SetMaxTolerance(std::max(0.1, tol * 10.0));
+  configureWirePeriodicFix(fixShape);
+  fixShape.Perform();
+
+  const TopoDS_Shape res = fixShape.Shape();
+  if (!res.IsNull() && res.ShapeType() == TopAbs_FACE &&
+      BRepCheck_Analyzer(res, true, true).IsValid())
+  {
+    return TopoDS::Face(res);
+  }
+  return origFace;
+}
+
+bool isDegenerateSolidArtifact(const TopoDS_Shape& solid)
+{
+  if (solid.IsNull() || solid.ShapeType() != TopAbs_SOLID)
+  {
+    return false;
+  }
+  Bnd_Box box;
+  BRepBndLib::AddOptimal(solid, box, false, false);
+  if (box.IsVoid())
+  {
+    return true;
+  }
+  double x0 = 0.0, y0 = 0.0, z0 = 0.0, x1 = 0.0, y1 = 0.0, z1 = 0.0;
+  box.Get(x0, y0, z0, x1, y1, z1);
+  const double minExtent = std::min({x1 - x0, y1 - y0, z1 - z0});
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(solid, props);
+  const double volume = std::abs(props.Mass());
+  return !std::isfinite(minExtent) || minExtent < 1.0e-3
+      || !std::isfinite(volume) || volume < 1.0e-2;
+}
+
+TopoDS_Shape trySolidifyShell(const TopoDS_Shell& shell, double tol)
+{
+  if (shell.IsNull())
+  {
+    return {};
+  }
+  BRepBuilderAPI_MakeSolid mkSolid(shell);
+  if (!mkSolid.IsDone())
+  {
+    return {};
+  }
+  if (isValidSolidShape(mkSolid.Solid()))
+  {
+    return mkSolid.Solid();
+  }
+
+  const auto acceptOrPromote = [](const TopoDS_Shape& candidate) -> TopoDS_Shape {
+    if (isValidSolidShape(candidate))
+    {
+      return candidate;
+    }
+    if (!candidate.IsNull() && candidate.ShapeType() == TopAbs_SHELL &&
+        BRepCheck_Analyzer(candidate, true, true).IsValid())
+    {
+      BRepBuilderAPI_MakeSolid mkFromShell(TopoDS::Shell(candidate));
+      if (mkFromShell.IsDone() && isValidSolidShape(mkFromShell.Solid()))
+      {
+        return mkFromShell.Solid();
+      }
+    }
+    return {};
+  };
+
+  ShapeFix_Shape defaultShapeFix(mkSolid.Solid());
+  defaultShapeFix.Perform();
+  if (const TopoDS_Shape res = acceptOrPromote(defaultShapeFix.Shape()); !res.IsNull())
+  {
+    return res;
+  }
+
+  ShapeFix_Solid defaultSolidFix(mkSolid.Solid());
+  defaultSolidFix.FixShellMode() = 1;
+  defaultSolidFix.Perform();
+  if (const TopoDS_Shape res = acceptOrPromote(defaultSolidFix.Solid()); !res.IsNull())
+  {
+    return res;
+  }
+
+  ShapeFix_Solid sewFixSolid(mkSolid.Solid());
+  sewFixSolid.SetPrecision(tol);
+  sewFixSolid.SetMinTolerance(std::min(1.0e-7, tol));
+  sewFixSolid.SetMaxTolerance(std::max(0.1, tol * 10.0));
+  sewFixSolid.FixShellMode() = 1;
+  sewFixSolid.Perform();
+  if (const TopoDS_Shape res = acceptOrPromote(sewFixSolid.Solid()); !res.IsNull())
+  {
+    return res;
+  }
+
+  ShapeFix_Shape shapeFix(mkSolid.Solid());
+  shapeFix.SetPrecision(tol);
+  shapeFix.SetMinTolerance(std::min(1.0e-7, tol));
+  shapeFix.SetMaxTolerance(std::max(0.1, tol * 10.0));
+  configureWirePeriodicFix(shapeFix);
+  shapeFix.Perform();
+  if (const TopoDS_Shape res = acceptOrPromote(shapeFix.Shape()); !res.IsNull())
+  {
+    return res;
+  }
+  return {};
+}
+
+TopoDS_Shape sewFacesToValidSolid(const std::vector<TopoDS_Shape>& faces, double tol)
+{
+  if (faces.empty())
+  {
+    return {};
+  }
+  BRepBuilderAPI_Sewing sewing(tol);
+  for (const TopoDS_Shape& face : faces)
+  {
+    sewing.Add(face);
+  }
+  sewing.Perform();
+  const TopoDS_Shape sewed = sewing.SewedShape();
+  if (sewed.IsNull())
+  {
+    return {};
+  }
+
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> shells;
+  TopExp::MapShapes(sewed, TopAbs_SHELL, shells);
+  if (shells.Extent() == 1)
+  {
+    const TopoDS_Shape directSolid = trySolidifyShell(TopoDS::Shell(shells.FindKey(1)), tol);
+    if (!directSolid.IsNull())
+    {
+      return directSolid;
+    }
+  }
+
+  // Some faulty solids lack a planar cap face after periodic face reconstruction;
+  // try closing planar closed free boundary wires before final solidification.
+  ShapeAnalysis_FreeBounds freeBounds(sewed, tol, false, false);
+  const TopoDS_Compound& closedWires = freeBounds.GetClosedWires();
+  std::vector<TopoDS_Face> capFaces;
+  for (TopExp_Explorer wexp(closedWires, TopAbs_WIRE); wexp.More(); wexp.Next())
+  {
+    BRepBuilderAPI_MakeFace mkCap(TopoDS::Wire(wexp.Current()), true);
+    if (mkCap.IsDone() && !mkCap.Face().IsNull() &&
+        BRepCheck_Analyzer(mkCap.Face(), true, true).IsValid())
+    {
+      capFaces.push_back(mkCap.Face());
+    }
+  }
+  if (!capFaces.empty())
+  {
+    BRepBuilderAPI_Sewing capSewing(tol);
+    capSewing.Add(sewed);
+    for (const TopoDS_Face& cap : capFaces)
+    {
+      capSewing.Add(cap);
+    }
+    capSewing.Perform();
+    const TopoDS_Shape capSewed = capSewing.SewedShape();
+    if (!capSewed.IsNull())
+    {
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> capShells;
+      TopExp::MapShapes(capSewed, TopAbs_SHELL, capShells);
+      if (capShells.Extent() == 1)
+      {
+        const TopoDS_Shape cappedSolid = trySolidifyShell(TopoDS::Shell(capShells.FindKey(1)), tol);
+        if (!cappedSolid.IsNull())
+        {
+          return cappedSolid;
+        }
+      }
+    }
+  }
+  return {};
+}
+
+TopoDS_Shape tryFixInvalidSingleSolid(const TopoDS_Shape& solid, double tol)
+{
+  if (solid.IsNull() || solid.ShapeType() != TopAbs_SOLID)
+  {
+    return solid;
+  }
+  BRepCheck_Analyzer chk(solid, true, true);
+  if (chk.IsValid())
+  {
+    return solid;
+  }
+
+  std::vector<TopoDS_Shape> faces;
+  bool rebuiltPeriodic = false;
+  for (TopExp_Explorer fexp(solid, TopAbs_FACE); fexp.More(); fexp.Next())
+  {
+    const TopoDS_Face face = TopoDS::Face(fexp.Current());
+    TopLoc_Location loc;
+    if (faceHasCheckErrors(chk, face) &&
+        !unwrapPeriodicBasisSurface(BRep_Tool::Surface(face, loc)).IsNull())
+    {
+      const TopoDS_Face rebuilt = rebuildFaultyPeriodicFace(face, tol);
+      if (!rebuilt.IsSame(face))
+      {
+        rebuiltPeriodic = true;
+        faces.push_back(rebuilt);
+        continue;
+      }
+    }
+    faces.push_back(face);
+  }
+  if (rebuiltPeriodic)
+  {
+    const TopoDS_Shape rebuiltSolid = sewFacesToValidSolid(faces, tol);
+    if (isValidSolidShape(rebuiltSolid))
+    {
+      return rebuiltSolid;
+    }
+  }
+
+  ShapeFix_Solid fixSolid(TopoDS::Solid(solid));
+  fixSolid.SetPrecision(tol);
+  fixSolid.SetMaxTolerance(std::max(0.1, tol * 10.0));
+  fixSolid.Perform();
+  TopoDS_Shape candidate = fixSolid.Solid();
+  if (isValidSolidShape(candidate))
+  {
+    return candidate;
+  }
+
+  const TopoDS_Shape sewCandidate = sewFacesToValidSolid(faces, tol);
+  if (isValidSolidShape(sewCandidate))
+  {
+    return sewCandidate;
+  }
+  return solid;
+}
+
 ActionApplyResult applySingleActionToShape(
   const TopoDS_Shape& inputShape,
   const domain::HealingAction& action)
@@ -226,6 +690,10 @@ ActionApplyResult applySingleActionToShape(
         fixer.FixFreeWireMode() = 1;
         fixer.FixWireTool()->FixDegeneratedMode() = 1;
       }
+      else
+      {
+        configureWirePeriodicFix(fixer);
+      }
       const bool performed = fixer.Perform();
       const TopoDS_Shape fixed = fixer.Shape();
       if (fixed.IsNull())
@@ -239,6 +707,123 @@ ActionApplyResult applySingleActionToShape(
         fixer.Status(ShapeExtend_DONE5) || fixer.Status(ShapeExtend_DONE6);
       result.ok = true;
       result.changed = anyDone;
+      result.shape = fixed;
+      result.history = context->History();
+      return result;
+    }
+    case domain::HealingActionKind::RepairInvalidBrep:
+    {
+      bool anySolidChanged = false;
+      bool shapeFixPerformed = false;
+      TopoDS_Shape fixed = workShape;
+      occ::handle<ShapeBuild_ReShape> context = new ShapeBuild_ReShape();
+
+      const auto repairSolidsPass = [&](TopoDS_Shape& shapeInOut, bool& outAllKeptValid) {
+        outAllKeptValid = false;
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> solids;
+        TopExp::MapShapes(shapeInOut, TopAbs_SOLID, solids);
+        if (solids.Extent() == 0)
+        {
+          return;
+        }
+        std::vector<TopoDS_Shape> keptSolids;
+        std::vector<TopoDS_Shape> validSolids;
+        std::vector<TopoDS_Shape> degenerateSolids;
+        keptSolids.reserve(static_cast<std::size_t>(solids.Extent()));
+
+        for (int i = 1; i <= solids.Extent(); ++i)
+        {
+          const TopoDS_Shape& origSolid = solids.FindKey(i);
+          const TopoDS_Shape repairedSolid = tryFixInvalidSingleSolid(origSolid, tol);
+          if (!repairedSolid.IsSame(origSolid))
+          {
+            anySolidChanged = true;
+          }
+          if (solids.Extent() > 1 && isDegenerateSolidArtifact(repairedSolid))
+          {
+            degenerateSolids.push_back(repairedSolid);
+          }
+          else if (isValidSolidShape(repairedSolid))
+          {
+            validSolids.push_back(repairedSolid);
+            keptSolids.push_back(repairedSolid);
+          }
+          else
+          {
+            keptSolids.push_back(repairedSolid);
+          }
+        }
+
+        const bool prunedDegenerate = !degenerateSolids.empty() && !validSolids.empty();
+        if (prunedDegenerate)
+        {
+          anySolidChanged = true;
+        }
+        else if (!degenerateSolids.empty())
+        {
+          keptSolids.insert(keptSolids.end(), degenerateSolids.begin(), degenerateSolids.end());
+        }
+
+        if (anySolidChanged)
+        {
+          if (keptSolids.size() == 1 && (prunedDegenerate || shapeInOut.ShapeType() == TopAbs_SOLID))
+          {
+            shapeInOut = keptSolids.front();
+          }
+          else if (!keptSolids.empty())
+          {
+            BRep_Builder builder;
+            TopoDS_Compound compound;
+            builder.MakeCompound(compound);
+            for (const TopoDS_Shape& s : keptSolids)
+            {
+              builder.Add(compound, s);
+            }
+            shapeInOut = compound;
+          }
+        }
+        outAllKeptValid = !keptSolids.empty() && validSolids.size() == keptSolids.size();
+      };
+
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> initialSolids;
+      TopExp::MapShapes(fixed, TopAbs_SOLID, initialSolids);
+      bool allKeptValid = false;
+      repairSolidsPass(fixed, allKeptValid);
+
+      if (!allKeptValid)
+      {
+        ShapeFix_Shape fixer(fixed);
+        fixer.SetContext(context);
+        fixer.SetPrecision(tol);
+        fixer.SetMinTolerance(std::min(1.0e-7, tol));
+        fixer.SetMaxTolerance(std::max(0.1, tol * 10.0));
+        fixer.FixSolidMode() = 1;
+        fixer.FixFreeShellMode() = 1;
+        fixer.FixFreeFaceMode() = 1;
+        fixer.FixFreeWireMode() = 1;
+        configureWirePeriodicFix(fixer);
+        const bool performed = fixer.Perform();
+        const TopoDS_Shape shaped = fixer.Shape();
+        if (shaped.IsNull())
+        {
+          result.detail = "RepairInvalidBrep produced a null shape";
+          return result;
+        }
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> shapedSolids;
+        TopExp::MapShapes(shaped, TopAbs_SOLID, shapedSolids);
+        if (initialSolids.Extent() == 0 || shapedSolids.Extent() > 0)
+        {
+          shapeFixPerformed = performed ||
+            fixer.Status(ShapeExtend_DONE1) || fixer.Status(ShapeExtend_DONE2) ||
+            fixer.Status(ShapeExtend_DONE3) || fixer.Status(ShapeExtend_DONE4) ||
+            fixer.Status(ShapeExtend_DONE5) || fixer.Status(ShapeExtend_DONE6);
+          fixed = shaped;
+          repairSolidsPass(fixed, allKeptValid);
+        }
+      }
+
+      result.ok = true;
+      result.changed = anySolidChanged || shapeFixPerformed;
       result.shape = fixed;
       result.history = context->History();
       return result;
@@ -716,6 +1301,7 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   const auto [beforeValidSolids, beforeTotalSolids] = countValidAndTotalSolids(*xcafSnap.document);
   const auto [afterValidSolids, afterTotalSolids] = countValidAndTotalSolids(prepared->document);
   if (afterValidSolids < beforeValidSolids ||
+      (beforeTotalSolids > 0 && afterTotalSolids == 0) ||
       (plan.classification == domain::HealingClassification::SafeAutomatic &&
        afterTotalSolids < beforeTotalSolids))
   {

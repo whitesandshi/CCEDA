@@ -63,10 +63,17 @@ void MainWindow::startMeshing()
   }
   if (gate.status == domain::MeshingGateStatus::ConfirmSkipBlockedSolids)
   {
+    constexpr std::size_t MaxListedTargets = 10;
     QStringList blockedNames;
-    for (const std::string& id : gate.blockedTargetIds)
+    const std::size_t shownCount = std::min(gate.blockedTargetIds.size(), MaxListedTargets);
+    for (std::size_t i = 0; i < shownCount; ++i)
     {
-      blockedNames.append(QString::fromStdString(id));
+      blockedNames.append(QString::fromStdString(gate.blockedTargetIds[i]));
+    }
+    if (gate.blockedTargetIds.size() > MaxListedTargets)
+    {
+      blockedNames.append(tr("... (+%1 more)").arg(
+        static_cast<qulonglong>(gate.blockedTargetIds.size() - MaxListedTargets)));
     }
     const auto answer = QMessageBox::question(
       this,

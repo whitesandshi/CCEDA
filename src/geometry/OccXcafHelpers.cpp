@@ -27,6 +27,7 @@
 #include <XCAFPrs_DocumentExplorer.hxx>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <sstream>
@@ -907,8 +908,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
   domain::GeometryRevision revision,
   const std::string& sourceName,
   std::vector<domain::GeometryDocument::SourceLengthUnit> sourceLengthUnits,
-  bool checkSourceUnits)
+  bool checkSourceUnits,
+  domain::GeometryImportTimings* timings)
 {
+  const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+  };
   auto prepared = std::make_shared<OccPreparedGeometry>();
   prepared->xcaf = document;
   auto& domainDocument = prepared->document;
@@ -956,6 +962,7 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
   bool hasSharedFacesAcrossDefs = false;
 
   // Phase 1: Traverse XCAF hierarchy and collect per-part topology & deduplicated analysis tasks.
+  const auto phase1Start = std::chrono::steady_clock::now();
   std::size_t nodeIndex = 0;
   for (XCAFPrs_DocumentExplorer explorer(document, XCAFPrs_DocumentExplorerFlags_None);
        explorer.More(); explorer.Next(), ++nodeIndex)
@@ -1060,8 +1067,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
 
     collectedNodes.push_back(std::move(collected));
   }
+  if (timings)
+  {
+    timings->xcafTraversalMs = elapsedMs(phase1Start);
+  }
 
   // Phase 2a: Run BRepCheck_Analyzer (parallel) and VolumeProperties across unique Part tasks.
+  const auto phase2aStart = std::chrono::steady_clock::now();
   std::vector<PartAnalysisSummary> taskResults(analysisTasks.size());
   if (analysisTasks.size() > 1)
   {
@@ -1075,8 +1087,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
     const auto& cn = collectedNodes[analysisTasks[0].nodeIndex];
     taskResults[0] = analyzePartShape(cn.shape, cn.topo);
   }
+  if (timings)
+  {
+    timings->partAnalysisMs = elapsedMs(phase2aStart);
+  }
 
   // Phase 2b: Pre-tessellate unique Part definitions in parallel off the UI thread.
+  const auto phase2bStart = std::chrono::steady_clock::now();
   BRepMesh_IncrementalMesh::SetParallelDefault(true);
   if (!hasSharedFacesAcrossDefs && uniqueTessellationDefs.size() > 1)
   {
@@ -1091,8 +1108,13 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
       preTessellateShape(defShape);
     }
   }
+  if (timings)
+  {
+    timings->preTessellationMs = elapsedMs(phase2bStart);
+  }
 
   // Phase 3: Materialize domain entities and topology index in deterministic traversal order.
+  const auto phase3Start = std::chrono::steady_clock::now();
   std::vector<XcafNodeRecord> xcafNodes;
   xcafNodes.reserve(collectedNodes.size());
   domainDocument.xcafLabels.reserve(collectedNodes.size());
@@ -1176,9 +1198,17 @@ std::shared_ptr<OccPreparedGeometry> describeOccXcafDocument(
 
   if (prepared->records.empty())
   {
+    if (timings)
+    {
+      timings->domainMaterializationMs = elapsedMs(phase3Start);
+    }
     return nullptr;
   }
   computeModelBoundsAndWarnings(domainDocument, prepared->records, checkSourceUnits);
+  if (timings)
+  {
+    timings->domainMaterializationMs = elapsedMs(phase3Start);
+  }
   return prepared;
 }
 

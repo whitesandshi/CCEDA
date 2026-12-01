@@ -12,8 +12,10 @@
 #include <QFutureWatcher>
 #include <QMainWindow>
 
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QAction;
@@ -82,7 +84,17 @@ private:
   [[nodiscard]] bool projectCommandsAvailable() const;
   void updateProjectActions();
   void setProjectDirty(bool dirty);
-  void displayProjectGeometry();
+  struct DisplayTimings
+  {
+    std::optional<double> modelTreePopulateMs;
+    std::optional<double> viewportDisplayMs;
+    std::optional<double> totalMs;
+  };
+
+  void displayProjectGeometry(DisplayTimings* timings = nullptr);
+  void logStepImportTimings(const persistence::ProjectImportResult& imported,
+                            const DisplayTimings& displayTimings,
+                            double totalMs);
   void displayAcceptedQuality(std::shared_ptr<const application::AcceptedMeshQuality> quality);
   void exportCurrentMeshDialog();
   void meshExportFinished(const application::MeshExportResult& result);
@@ -206,5 +218,6 @@ private:
   bool projectDirty_ = false;
   bool closeConfirmed_ = false;
   bool snapshotCancellationRequested_ = false;
+  std::optional<std::chrono::steady_clock::time_point> stepImportStartedAt_;
 };
 }

@@ -3,22 +3,36 @@
 #include "geometry/OccGeometryValidationService.h"
 #include "geometry/OccXcafHelpers.h"
 
-#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_Surface.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Application.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <UnitsMethods.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <gp_Vec2d.hxx>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <memory>
 
@@ -170,6 +184,117 @@ int main()
   {
     expect(!healing.history().canRedo() && healing.history().operations.size() == 1,
       "Committing after undo must truncate the redo branch");
+  }
+
+  // 5. RepairInvalidBrep: unwrap periodic RectangularTrimmedSurface with 2pi-shifted pcurves
+  // and prune zero-thickness degenerate solid artifacts inside a multi-solid compound.
+  {
+    const TopoDS_Shape validCyl = BRepPrimAPI_MakeCylinder(10.0, 20.0).Solid();
+    TopoDS_Shape trimmedCyl = BRepBuilderAPI_Copy(validCyl, true, true).Shape();
+    constexpr double twoPi = 2.0 * 3.14159265358979323846;
+    for (TopExp_Explorer fexp(trimmedCyl, TopAbs_FACE); fexp.More(); fexp.Next())
+    {
+      TopoDS_Face face = TopoDS::Face(fexp.Current());
+      TopLoc_Location loc;
+      const auto cyl = occ::down_cast<Geom_CylindricalSurface>(BRep_Tool::Surface(face, loc));
+      if (cyl.IsNull())
+      {
+        continue;
+      }
+      const occ::handle<Geom_Surface> trimmedSurf =
+        new Geom_RectangularTrimmedSurface(cyl, 1.5, 1.5 + twoPi, 0.0, 20.0);
+      builder.UpdateFace(face, trimmedSurf, loc, BRep_Tool::Tolerance(face));
+      for (TopExp_Explorer eexp(face, TopAbs_EDGE); eexp.More(); eexp.Next())
+      {
+        const TopoDS_Edge& edge = TopoDS::Edge(eexp.Current());
+        double pf = 0.0, pl = 0.0;
+        const occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(edge, face, pf, pl);
+        if (!pc.IsNull())
+        {
+          const auto shifted = occ::down_cast<Geom2d_Curve>(pc->Copy());
+          shifted->Translate(gp_Vec2d(twoPi, 0.0));
+          builder.UpdateEdge(edge, shifted, face, BRep_Tool::Tolerance(edge));
+        }
+      }
+    }
+    expect(!BRepCheck_Analyzer(trimmedCyl, true, true).IsValid(),
+      "Corrupted periodic trimmed cylinder solid must fail BRepCheck_Analyzer");
+
+    // Zero-thickness 2-face pancake solid artifact with distinct TFaces sharing the disk boundary edges.
+    TopoDS_Face diskFace;
+    for (TopExp_Explorer fexp(validCyl, TopAbs_FACE); fexp.More(); fexp.Next())
+    {
+      const TopoDS_Face candidate = TopoDS::Face(fexp.Current());
+      TopLoc_Location loc;
+      if (occ::down_cast<Geom_CylindricalSurface>(BRep_Tool::Surface(candidate, loc)).IsNull())
+      {
+        diskFace = TopoDS::Face(BRepBuilderAPI_Copy(candidate, true, true).Shape());
+        break;
+      }
+    }
+    expect(!diskFace.IsNull(), "Cylinder must contain a planar cap face");
+    TopLoc_Location diskLoc;
+    TopoDS_Face flippedDisk;
+    builder.MakeFace(flippedDisk, BRep_Tool::Surface(diskFace, diskLoc), diskLoc,
+      BRep_Tool::Tolerance(diskFace));
+    for (TopoDS_Iterator wIt(diskFace, false, false); wIt.More(); wIt.Next())
+    {
+      builder.Add(flippedDisk, wIt.Value());
+    }
+
+    TopoDS_Shell pancakeShell;
+    builder.MakeShell(pancakeShell);
+    builder.Add(pancakeShell, diskFace);
+    builder.Add(pancakeShell, flippedDisk);
+    TopoDS_Solid pancakeSolid;
+    builder.MakeSolid(pancakeSolid);
+    builder.Add(pancakeSolid, pancakeShell);
+
+    TopoDS_Compound osaCompound;
+    builder.MakeCompound(osaCompound);
+    builder.Add(osaCompound, trimmedCyl);
+    builder.Add(osaCompound, pancakeSolid);
+
+    healing.clearHistory();
+    activateDoc(repository, createBoxXcafDocument(osaCompound, "TrimmedPart"), 20, "trimmed.step");
+    const auto invalidReport = validation.checkDocumentBrep(20);
+    expect(invalidReport.solidChecks.size() == 2,
+      "Multi-solid invalid compound must report both solids");
+    expect(std::any_of(invalidReport.issues.cbegin(), invalidReport.issues.cend(),
+      [](const GeometryIssue& i) {
+        return i.code == "GEO_INVALID_BREP"
+          && i.repairability == GeometryIssueRepairability::NeedsConfirmation;
+      }),
+      "Closed invalid B-Rep solid must be flagged as NeedsConfirmation repairable");
+
+    const auto invalidPlan = healing.planRepair(
+      20, HealingActionKind::RepairInvalidBrep, {invalidReport.solidChecks.front().targetId}, 1.0e-2);
+    expect(invalidPlan.isValid() && invalidPlan.classification == HealingClassification::NeedsConfirmation,
+      "RepairInvalidBrep plan must require confirmation");
+    expect(healing.commitPlan(invalidPlan, false).status == HealingOperationStatus::ConfirmationRequired,
+      "Unconfirmed RepairInvalidBrep must be rejected");
+
+    const auto repaired = healing.commitPlan(invalidPlan, true);
+    expect(repaired.status == HealingOperationStatus::Succeeded
+      && repaired.document && repaired.document->revision == 21
+      && repaired.document->solidCount == 1,
+      "Confirmed RepairInvalidBrep must fix the trimmed cylinder and prune the degenerate solid");
+
+    const auto postReport = validation.checkDocumentBrep(21);
+    expect(postReport.solidChecks.size() == 1
+      && postReport.solidChecks.front().status == SolidBrepCheckStatus::Valid
+      && std::none_of(postReport.issues.cbegin(), postReport.issues.cend(),
+        [](const GeometryIssue& i) { return i.code == "GEO_INVALID_BREP"; }),
+      "Repaired document must have 1 valid solid and no GEO_INVALID_BREP issues");
+
+    const auto undoRepair = healing.undo(21);
+    expect(undoRepair.status == HealingOperationStatus::Succeeded
+      && undoRepair.document && undoRepair.document->solidCount == 2,
+      "Undoing RepairInvalidBrep must restore both original invalid solids");
+    const auto redoRepair = healing.redo(22);
+    expect(redoRepair.status == HealingOperationStatus::Succeeded
+      && redoRepair.document && redoRepair.document->solidCount == 1,
+      "Redoing RepairInvalidBrep must restore the 1 repaired valid solid");
   }
 
   return failures == 0 ? 0 : 1;

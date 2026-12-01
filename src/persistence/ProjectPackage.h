@@ -41,6 +41,7 @@ struct ProjectImportResult
 {
   domain::GeometryImportResult geometry;
   ProjectSource source;
+  std::optional<double> sourceStagingMs;
 };
 
 [[nodiscard]] ProjectImportResult importProjectStep(const QString& path,

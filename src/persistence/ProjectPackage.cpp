@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <unordered_map>
 #include <utility>
 
@@ -70,10 +71,18 @@ QString ProjectSource::path() const
 
 ProjectImportResult importProjectStep(const QString& path, geometry::IGeometryService& geometry)
 {
+  const auto stagingStart = std::chrono::steady_clock::now();
+  const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+  };
   ProjectSource source{std::make_shared<QTemporaryDir>(), QFileInfo(path).fileName(), {}};
-  const auto failed = [] {
-    return ProjectImportResult{{false, {}, "GEOMETRY_SOURCE_COPY_FAILED",
-      "The original STEP could not be retained for project saving."}, {}};
+  const auto failed = [&] {
+    return ProjectImportResult{
+      {false, {}, "GEOMETRY_SOURCE_COPY_FAILED",
+       "The original STEP could not be retained for project saving."},
+      {},
+      elapsedMs(stagingStart)};
   };
   if (!source.workspace->isValid() || !validSourceName(source.name)) { return failed(); }
   QFile input(path);
@@ -85,8 +94,9 @@ ProjectImportResult importProjectStep(const QString& path, geometry::IGeometrySe
   if (!retained || !output.flush()) { return failed(); }
   source.sha256 = retained->sha256;
   output.close();
+  const double stagingMs = elapsedMs(stagingStart);
   auto result = geometry.importStep(nativePath(source.path()), source.name.toStdString());
-  return {std::move(result), std::move(source)};
+  return {std::move(result), std::move(source), stagingMs};
 }
 
 std::optional<ProjectSaveSnapshot> ProjectSaveSnapshot::capture(

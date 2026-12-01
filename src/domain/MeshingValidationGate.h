@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -37,6 +38,8 @@ struct MeshingGateDecision
   MeshingGateDecision decision;
   std::unordered_set<std::string> meshableSolidIds;
   std::unordered_set<std::string> blockedSet;
+  std::unordered_map<std::string, const GeometryEntity*> entityById;
+  entityById.reserve(document.entities.size());
   const auto addBlocked = [&](const std::string& id) {
     if (!id.empty() && blockedSet.insert(id).second)
     {
@@ -46,6 +49,7 @@ struct MeshingGateDecision
 
   for (const GeometryEntity& entity : document.entities)
   {
+    entityById.emplace(entity.id, &entity);
     if (entity.kind != GeometryKind::Solid)
     {
       continue;
@@ -60,6 +64,35 @@ struct MeshingGateDecision
     }
   }
   decision.validMeshableSolidCount = meshableSolidIds.size();
+
+  const auto resolveParticipatingSolidId =
+    [&](const std::string& targetId) -> std::string {
+      if (targetId.empty())
+      {
+        return {};
+      }
+      auto it = entityById.find(targetId);
+      if (it == entityById.end())
+      {
+        return targetId;
+      }
+      for (std::size_t depth = 0;
+           it != entityById.end() && depth <= document.entities.size();
+           ++depth)
+      {
+        const GeometryEntity* cur = it->second;
+        if (cur->kind == GeometryKind::Solid)
+        {
+          return cur->id;
+        }
+        if (cur->parentId.empty())
+        {
+          return {};
+        }
+        it = entityById.find(cur->parentId);
+      }
+      return {};
+    };
 
   bool hasFatal = false;
   if (report.has_value()
@@ -102,11 +135,14 @@ struct MeshingGateDecision
       {
         if (!issue.targetIds.empty())
         {
-          for (const std::string& id : issue.targetIds) { addBlocked(id); }
+          for (const std::string& id : issue.targetIds)
+          {
+            addBlocked(resolveParticipatingSolidId(id));
+          }
         }
         else
         {
-          addBlocked(issue.targetId);
+          addBlocked(resolveParticipatingSolidId(issue.targetId));
         }
       }
     }

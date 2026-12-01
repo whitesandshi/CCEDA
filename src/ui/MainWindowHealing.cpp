@@ -35,6 +35,8 @@ QString healingActionName(domain::HealingActionKind kind)
     return MainWindow::tr("Remove Small Features");
   case HealingActionKind::FragmentSolids:
     return MainWindow::tr("Fragment / Imprint Solids");
+  case HealingActionKind::RepairInvalidBrep:
+    return MainWindow::tr("Repair Invalid B-Rep");
   }
   return MainWindow::tr("Geometry Repair");
 }
@@ -91,6 +93,11 @@ void MainWindow::repairSelectedIssue(
   else if (issue.code == "GEO_SOLID_OVERLAP" || issue.code == "GEO_INTERFACE_GAP")
   {
     kind = domain::HealingActionKind::FragmentSolids;
+  }
+  else if (issue.code == "GEO_INVALID_BREP")
+  {
+    kind = domain::HealingActionKind::RepairInvalidBrep;
+    toleranceMm = 1.0e-2;
   }
   else
   {

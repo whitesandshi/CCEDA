@@ -15,6 +15,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QDebug>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QHeaderView>
@@ -563,13 +564,14 @@ void MainWindow::startStepImport(const QString& path)
   importProgress_->show();
   statusBar()->showMessage(tr("Importing STEP model..."));
   appendLog(tr("Import started: %1").arg(path));
+  stepImportStartedAt_ = std::chrono::steady_clock::now();
 
   const auto service = geometryService_;
   importWatcher_.setFuture(QtConcurrent::run([service, path] {
     try { return persistence::importProjectStep(path, *service); }
     catch (...) {
       return persistence::ProjectImportResult{{false, {}, "GEOMETRY_IMPORT_FAILED",
-        tr("The STEP model could not be imported.").toStdString()}, {}};
+        tr("The STEP model could not be imported.").toStdString()}, {}, std::nullopt};
     }
   }));
   updateMeshExportAction();
@@ -577,6 +579,19 @@ void MainWindow::startStepImport(const QString& path)
 
 void MainWindow::importFinished()
 {
+  const auto importStart = std::exchange(stepImportStartedAt_, std::nullopt);
+  const auto computeTotalMs = [&](const persistence::ProjectImportResult& imported,
+                                  const DisplayTimings& displayTimings) {
+    if (importStart)
+    {
+      return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - *importStart).count();
+    }
+    return imported.sourceStagingMs.value_or(0.0)
+      + imported.geometry.timings.totalMs.value_or(0.0)
+      + displayTimings.totalMs.value_or(0.0);
+  };
+
   if (importProgress_ != nullptr)
   {
     importProgress_->close();
@@ -588,8 +603,10 @@ void MainWindow::importFinished()
   const auto& result = imported.geometry;
   if (!result.success)
   {
+    const double totalMs = computeTotalMs(imported, {});
     statusBar()->showMessage(tr("STEP import failed"));
     appendLog(QString::fromStdString(result.errorCode + ": " + result.message));
+    logStepImportTimings(imported, {}, totalMs);
     QMessageBox::critical(this, tr("STEP import failed"), QString::fromStdString(result.message));
     const bool meshable = hasMeshableGeometry();
     meshingPanel_->setGeometryAvailable(meshable);
@@ -616,15 +633,92 @@ void MainWindow::importFinished()
   projectSource_ = std::move(imported.source);
   projectIdentity_ = persistence::newProjectIdentity();
   projectPath_.clear();
-  displayProjectGeometry();
+  DisplayTimings displayTimings;
+  displayProjectGeometry(&displayTimings);
   updateHealingActions();
   setProjectDirty(true);
+  const double totalMs = computeTotalMs(imported, displayTimings);
   statusBar()->showMessage(
       tr("Loaded %1 solid(s), %2 face(s)").arg(document_.solidCount).arg(document_.faceCount));
   appendLog(tr("Import completed: %1 entities, geometry revision %2")
                 .arg(document_.entities.size())
                 .arg(document_.revision));
+  logStepImportTimings(imported, displayTimings, totalMs);
   updateMeshExportAction();
+}
+
+void MainWindow::logStepImportTimings(const persistence::ProjectImportResult& imported,
+                                      const DisplayTimings& displayTimings,
+                                      double totalMs)
+{
+  const auto formatMs = [](double value) { return QString::number(value, 'f', 1); };
+  const auto formatPct = [totalMs](double value) {
+    const double pct = totalMs > 0.0 ? (value * 100.0 / totalMs) : 0.0;
+    return QString::number(pct, 'f', 1);
+  };
+
+  QStringList lines;
+  lines.append(imported.geometry.success
+    ? tr("STEP import timings (total: %1 ms):").arg(formatMs(totalMs))
+    : tr("STEP import timings [failed] (total: %1 ms):").arg(formatMs(totalMs)));
+
+  const auto addTop = [&](const QString& label, const std::optional<double>& value) {
+    if (value)
+    {
+      lines.append(QStringLiteral("  %1: %2 ms (%3%)")
+        .arg(label, formatMs(*value), formatPct(*value)));
+    }
+  };
+  const auto addSub = [&](const QString& label, const std::optional<double>& value) {
+    if (value)
+    {
+      lines.append(QStringLiteral("    - %1: %2 ms (%3%)")
+        .arg(label, formatMs(*value), formatPct(*value)));
+    }
+  };
+
+  const auto& t = imported.geometry.timings;
+  addTop(tr("Source staging & SHA-256"), imported.sourceStagingMs);
+  addTop(tr("STEP ReadFile"), t.stepReadFileMs);
+  addTop(tr("XCAF Transfer & units"), t.xcafTransferMs);
+
+  const bool hasDomainSub = t.xcafTraversalMs || t.partAnalysisMs || t.preTessellationMs
+    || t.domainMaterializationMs || t.repositoryActivateMs;
+  if (t.domainConversionMs)
+  {
+    addTop(tr("Domain conversion"), t.domainConversionMs);
+  }
+  else if (hasDomainSub)
+  {
+    lines.append(QStringLiteral("  %1:").arg(tr("Domain conversion")));
+  }
+  if (hasDomainSub)
+  {
+    addSub(tr("XCAF traversal & topology"), t.xcafTraversalMs);
+    addSub(tr("B-Rep check & volume"), t.partAnalysisMs);
+    addSub(tr("Pre-tessellation"), t.preTessellationMs);
+    addSub(tr("Domain entities & bounds"), t.domainMaterializationMs);
+    addSub(tr("Repository activate"), t.repositoryActivateMs);
+  }
+
+  const bool hasUiSub = displayTimings.modelTreePopulateMs || displayTimings.viewportDisplayMs;
+  if (displayTimings.totalMs)
+  {
+    addTop(tr("UI tree & viewport display"), displayTimings.totalMs);
+  }
+  else if (hasUiSub)
+  {
+    lines.append(QStringLiteral("  %1:").arg(tr("UI tree & viewport display")));
+  }
+  if (hasUiSub)
+  {
+    addSub(tr("Model tree populate"), displayTimings.modelTreePopulateMs);
+    addSub(tr("3D viewport display"), displayTimings.viewportDisplayMs);
+  }
+
+  const QString report = lines.join(QLatin1Char('\n'));
+  appendLog(report);
+  qInfo().noquote() << report;
 }
 
 void MainWindow::populateModel(const domain::GeometryDocument& document)

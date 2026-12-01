@@ -6,7 +6,10 @@
 #include "meshing/MeshQualityJson.h"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -746,7 +749,370 @@ bool independentModeIsolatesDefectiveSolid(const QString& workerPath)
                   << QJsonDocument(errorPayload).toJson(QJsonDocument::Compact).toStdString()
                   << " log=" << logText.toStdString() << '\n';
     }
+    std::cout << "Fault isolation check: " << failedIds.size() << " failed, "
+              << succeededIds.size() << " succeeded\n";
     return ok;
+}
+
+bool independentModeRecoversFromGmsh3dErrorWithoutLockLeak(
+    const QString& workerPath)
+{
+    QTemporaryDir workspace(QDir::current().filePath(
+        "cceda-worker-lock-recovery-XXXXXX"));
+    if (!workspace.isValid()) {
+        return false;
+    }
+    const QDir root(workspace.path());
+    if (!QDir().mkpath(root.filePath("geometry"))
+        || !QDir().mkpath(root.filePath("output"))
+        || !QDir().mkpath(root.filePath("logs"))) {
+        return false;
+    }
+
+    // Solid 1: self-intersecting closed solid whose surface facets intersect in 3D,
+    // forcing Gmsh's TetGen boundary recovery to emit Msg::Error("Invalid boundary mesh ...").
+    BRep_Builder builder;
+    BRepBuilderAPI_MakePolygon p1(
+        gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(10.0, 0.0, 0.0),
+        gp_Pnt(10.0, 10.0, 0.0), gp_Pnt(0.0, 10.0, 0.0), true);
+    BRepBuilderAPI_MakePolygon p2(
+        gp_Pnt(5.0, -2.0, -2.0), gp_Pnt(5.0, 12.0, -2.0),
+        gp_Pnt(5.0, 12.0, 2.0), gp_Pnt(5.0, -2.0, 2.0), true);
+    TopoDS_Shell selfShell;
+    builder.MakeShell(selfShell);
+    builder.Add(selfShell, BRepBuilderAPI_MakeFace(p1.Wire()).Face());
+    builder.Add(selfShell, BRepBuilderAPI_MakeFace(p2.Wire()).Face());
+    TopoDS_Solid selfSolid;
+    builder.MakeSolid(selfSolid);
+    builder.Add(selfSolid, selfShell);
+
+    const TopoDS_Solid healthySolid =
+        BRepPrimAPI_MakeBox(gp_Pnt(50.0, 0.0, 0.0), 5.0, 5.0, 5.0).Solid();
+
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, selfSolid);
+    builder.Add(compound, healthySolid);
+
+    const QString brepPath = root.filePath("geometry/input.brep");
+    {
+        std::ofstream brepOut(
+            QFile::encodeName(brepPath).constData(),
+            std::ios::binary | std::ios::trunc);
+        if (!brepOut.is_open()) {
+            return false;
+        }
+        BRepTools::Write(compound, brepOut, false, false, TopTools_FormatVersion_CURRENT);
+        brepOut.flush();
+        if (!brepOut) {
+            return false;
+        }
+    }
+
+    const QJsonArray identityMatrix{
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    };
+    const QJsonObject geometryMap{
+        {"schema", QJsonObject{{"name", "cceda.geometry-map"}, {"major", 0}, {"minor", 2}}},
+        {"sourceGeometryRevision", 1},
+        {"mode", "independent-solids"},
+        {"canonicalUnit", "mm"},
+        {"transformsBaked", false},
+        {"regions", QJsonArray{
+            QJsonObject{
+                {"regionId", 1},
+                {"brepSolidIndex", 1},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-1"},
+                {"sourceSolidGeometryId", "solid-self-intersect"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-si-1"}},
+                {"brepBoundsMm", QJsonArray{0.0, -2.0, -2.0, 10.0, 12.0, 2.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+            QJsonObject{
+                {"regionId", 2},
+                {"brepSolidIndex", 2},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-2"},
+                {"sourceSolidGeometryId", "solid-healthy-after-error"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-ok-2"}},
+                {"brepBoundsMm", QJsonArray{50.0, 0.0, 0.0, 55.0, 5.0, 5.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+        }},
+        {"sharedFaceCandidates", QJsonArray{}},
+        {"excluded", QJsonArray{}},
+    };
+    const QString mapPath = root.filePath("geometry/geometry-map.json");
+    QFile mapFile(mapPath);
+    const QByteArray mapBytes = QJsonDocument(geometryMap).toJson(QJsonDocument::Indented);
+    if (!mapFile.open(QIODevice::WriteOnly) || mapFile.write(mapBytes) != mapBytes.size()) {
+        return false;
+    }
+    mapFile.close();
+
+    const QJsonObject request{
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"jobId", "lock-recovery-job"},
+        {"sourceGeometryRevision", 1},
+        {"geometry", QJsonObject{
+            {"schema", QJsonObject{{"major", 0}, {"minor", 2}}},
+            {"mode", "independent-solids"},
+            {"canonicalUnit", "mm"},
+            {"brep", QJsonObject{{"path", "geometry/input.brep"}, {"sha256", sha256(brepPath)}}},
+            {"map", QJsonObject{{"path", "geometry/geometry-map.json"}, {"sha256", sha256(mapPath)}}},
+        }},
+        {"output", QJsonObject{
+            {"meshBinaryPath", "output/result.meshbin"},
+            {"geometryMapResultPath", "output/geometry-map-result.json"},
+            {"qualityPath", "output/quality.json"},
+            {"resultPath", "output/result.json"},
+        }},
+        {"settings", QJsonObject{
+            {"minimumSizeMm", 0.0},
+            {"maximumSizeMm", 0.0},
+            {"curvatureElementsPerCircle", 0},
+            {"optimizeTetrahedra", false},
+            {"maximumThreads", 1},
+            {"algorithm", "delaunay"},
+        }},
+        {"resourceLimits", QJsonObject{
+            {"maximumElapsedMilliseconds", 60000},
+            {"maximumWorkingSetBytes", 0},
+        }},
+    };
+    QFile reqFile(root.filePath("request.json"));
+    const QByteArray reqBytes = QJsonDocument(request).toJson(QJsonDocument::Indented);
+    if (!reqFile.open(QIODevice::WriteOnly) || reqFile.write(reqBytes) != reqBytes.size()) {
+        return false;
+    }
+    reqFile.close();
+
+    const QJsonObject ack{
+        {"type", "helloAck"},
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"messageId", "lock-main"},
+        {"jobId", "lock-recovery-job"},
+        {"timestampUtc", "2026-12-01T00:00:00.000Z"},
+        {"payload", QJsonObject{
+            {"workspace", QDir::cleanPath(workspace.path())},
+            {"mainBuildId", "worker-test"},
+        }},
+    };
+    const QString inputPath = root.filePath("lock-input.ndjson");
+    const QString outputPath = root.filePath("lock-output.ndjson");
+    QFile inFile(inputPath);
+    const QByteArray ackLine = QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n';
+    if (!inFile.open(QIODevice::WriteOnly) || inFile.write(ackLine) != ackLine.size()) {
+        return false;
+    }
+    inFile.close();
+
+    QProcess worker;
+    worker.setStandardInputFile(inputPath);
+    worker.setStandardOutputFile(outputPath);
+    worker.start(workerPath, {"--workspace", workspace.path()});
+    if (!worker.waitForStarted(5000) || !worker.waitForFinished(30000)) {
+        worker.kill();
+        worker.waitForFinished(5000);
+        return false;
+    }
+
+    QFile outFile(outputPath);
+    if (!outFile.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QJsonObject errorPayload;
+    while (!outFile.atEnd()) {
+        const QJsonObject message = parseMessage(outFile.readLine());
+        if (message.value("type").toString() == "error") {
+            errorPayload = message.value("payload").toObject();
+        }
+    }
+    QFile logFile(root.filePath("logs/gmsh.log"));
+    QString logText;
+    if (logFile.open(QIODevice::ReadOnly)) {
+        logText = QString::fromUtf8(logFile.readAll());
+    }
+    const QJsonArray failedIds = errorPayload.value("sourceGeometryIds").toArray();
+    const QJsonArray succeededIds = errorPayload.value("succeededGeometryIds").toArray();
+    return worker.exitCode() != 0
+        && errorPayload.value("code").toString() == "MESH_VOLUME_GENERATION_FAILED"
+        && failedIds.size() == 1
+        && failedIds.first().toString() == "solid-self-intersect"
+        && succeededIds.size() == 1
+        && succeededIds.first().toString() == "solid-healthy-after-error"
+        && !logText.contains("I'm busy! Ask me that later...");
+}
+
+bool independentModeAutoSizesMultiScaleSolids(const QString& workerPath)
+{
+    QTemporaryDir workspace(QDir::current().filePath(
+        "cceda-worker-multiscale-XXXXXX"));
+    if (!workspace.isValid()) {
+        return false;
+    }
+    const QDir root(workspace.path());
+    if (!QDir().mkpath(root.filePath("geometry"))
+        || !QDir().mkpath(root.filePath("output"))
+        || !QDir().mkpath(root.filePath("logs"))) {
+        return false;
+    }
+
+    BRep_Builder builder;
+    const TopoDS_Solid largeBox =
+        BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 2000.0, 200.0, 200.0).Solid();
+    const TopoDS_Solid smallCylinder =
+        BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(3000.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), 5.0, 10.0).Solid();
+
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, largeBox);
+    builder.Add(compound, smallCylinder);
+
+    const QString brepPath = root.filePath("geometry/input.brep");
+    {
+        std::ofstream brepOut(
+            QFile::encodeName(brepPath).constData(),
+            std::ios::binary | std::ios::trunc);
+        if (!brepOut.is_open()) {
+            return false;
+        }
+        BRepTools::Write(compound, brepOut, false, false, TopTools_FormatVersion_CURRENT);
+        brepOut.flush();
+        if (!brepOut) {
+            return false;
+        }
+    }
+
+    const QJsonArray identityMatrix{
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    };
+    const QJsonObject geometryMap{
+        {"schema", QJsonObject{{"name", "cceda.geometry-map"}, {"major", 0}, {"minor", 2}}},
+        {"sourceGeometryRevision", 1},
+        {"mode", "independent-solids"},
+        {"canonicalUnit", "mm"},
+        {"transformsBaked", false},
+        {"regions", QJsonArray{
+            QJsonObject{
+                {"regionId", 1},
+                {"brepSolidIndex", 1},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-large"},
+                {"sourceSolidGeometryId", "solid-large-2000"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-large-1"}},
+                {"brepBoundsMm", QJsonArray{0.0, 0.0, 0.0, 2000.0, 200.0, 200.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+            QJsonObject{
+                {"regionId", 2},
+                {"brepSolidIndex", 2},
+                {"sourceAssemblyGeometryIds", QJsonArray{}},
+                {"sourcePartGeometryId", "part-small"},
+                {"sourceSolidGeometryId", "solid-small-cyl"},
+                {"sourceFaceGeometryIds", QJsonArray{"face-small-1"}},
+                {"brepBoundsMm", QJsonArray{2995.0, -5.0, 0.0, 3005.0, 5.0, 10.0}},
+                {"brepLocation", QJsonObject{
+                    {"transformsBaked", false},
+                    {"matrixRowMajor", identityMatrix},
+                }},
+            },
+        }},
+        {"sharedFaceCandidates", QJsonArray{}},
+        {"excluded", QJsonArray{}},
+    };
+    const QString mapPath = root.filePath("geometry/geometry-map.json");
+    QFile mapFile(mapPath);
+    const QByteArray mapBytes = QJsonDocument(geometryMap).toJson(QJsonDocument::Indented);
+    if (!mapFile.open(QIODevice::WriteOnly) || mapFile.write(mapBytes) != mapBytes.size()) {
+        return false;
+    }
+    mapFile.close();
+
+    const QJsonObject request{
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"jobId", "multiscale-auto-job"},
+        {"sourceGeometryRevision", 1},
+        {"geometry", QJsonObject{
+            {"schema", QJsonObject{{"major", 0}, {"minor", 2}}},
+            {"mode", "independent-solids"},
+            {"canonicalUnit", "mm"},
+            {"brep", QJsonObject{{"path", "geometry/input.brep"}, {"sha256", sha256(brepPath)}}},
+            {"map", QJsonObject{{"path", "geometry/geometry-map.json"}, {"sha256", sha256(mapPath)}}},
+        }},
+        {"output", QJsonObject{
+            {"meshBinaryPath", "output/result.meshbin"},
+            {"geometryMapResultPath", "output/geometry-map-result.json"},
+            {"qualityPath", "output/quality.json"},
+            {"resultPath", "output/result.json"},
+        }},
+        {"settings", QJsonObject{
+            {"minimumSizeMm", 0.0},
+            {"maximumSizeMm", 0.0},
+            {"curvatureElementsPerCircle", 0},
+            {"optimizeTetrahedra", false},
+            {"maximumThreads", 1},
+            {"algorithm", "delaunay"},
+        }},
+        {"resourceLimits", QJsonObject{
+            {"maximumElapsedMilliseconds", 60000},
+            {"maximumWorkingSetBytes", 0},
+        }},
+    };
+    QFile reqFile(root.filePath("request.json"));
+    const QByteArray reqBytes = QJsonDocument(request).toJson(QJsonDocument::Indented);
+    if (!reqFile.open(QIODevice::WriteOnly) || reqFile.write(reqBytes) != reqBytes.size()) {
+        return false;
+    }
+    reqFile.close();
+
+    const QJsonObject ack{
+        {"type", "helloAck"},
+        {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+        {"messageId", "ms-main"},
+        {"jobId", "multiscale-auto-job"},
+        {"timestampUtc", "2026-12-01T00:00:00.000Z"},
+        {"payload", QJsonObject{
+            {"workspace", QDir::cleanPath(workspace.path())},
+            {"mainBuildId", "worker-test"},
+        }},
+    };
+    const QString inputPath = root.filePath("ms-input.ndjson");
+    const QString outputPath = root.filePath("ms-output.ndjson");
+    QFile inFile(inputPath);
+    const QByteArray ackLine = QJsonDocument(ack).toJson(QJsonDocument::Compact) + '\n';
+    if (!inFile.open(QIODevice::WriteOnly) || inFile.write(ackLine) != ackLine.size()) {
+        return false;
+    }
+    inFile.close();
+
+    QProcess worker;
+    worker.setStandardInputFile(inputPath);
+    worker.setStandardOutputFile(outputPath);
+    worker.start(workerPath, {"--workspace", workspace.path()});
+    if (!worker.waitForStarted(5000) || !worker.waitForFinished(30000)) {
+        worker.kill();
+        worker.waitForFinished(5000);
+        return false;
+    }
+    return worker.exitCode() == 0 && QFileInfo::exists(root.filePath("output/result.meshbin"));
 }
 
 bool rejectsLegacyStepRequest(
@@ -878,6 +1244,14 @@ int main(int argc, char* argv[])
     }
     if (!expect(independentModeIsolatesDefectiveSolid(workerPath),
                 "IndependentSolids mode did not isolate a defective Solid while meshing healthy Solids")) {
+        return 1;
+    }
+    if (!expect(independentModeRecoversFromGmsh3dErrorWithoutLockLeak(workerPath),
+                "IndependentSolids mode leaked Gmsh CTX::lock after a 3D boundary mesh error")) {
+        return 1;
+    }
+    if (!expect(independentModeAutoSizesMultiScaleSolids(workerPath),
+                "IndependentSolids mode failed automatic per-Solid sizing on a multi-scale assembly")) {
         return 1;
     }
     TestWorkspace workspace;

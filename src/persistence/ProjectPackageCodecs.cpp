@@ -55,6 +55,7 @@ QString actionKindString(domain::HealingActionKind kind)
   case HealingActionKind::SolidifyShells: return "solidify-shells";
   case HealingActionKind::RemoveSmallFeatures: return "remove-small-features";
   case HealingActionKind::FragmentSolids: return "fragment-solids";
+  case HealingActionKind::RepairInvalidBrep: return "repair-invalid-brep";
   }
   return "fix-shape";
 }
@@ -69,6 +70,7 @@ std::optional<domain::HealingActionKind> parseActionKind(const QString& text)
   if (text == "solidify-shells") { return HealingActionKind::SolidifyShells; }
   if (text == "remove-small-features") { return HealingActionKind::RemoveSmallFeatures; }
   if (text == "fragment-solids") { return HealingActionKind::FragmentSolids; }
+  if (text == "repair-invalid-brep") { return HealingActionKind::RepairInvalidBrep; }
   return std::nullopt;
 }
 

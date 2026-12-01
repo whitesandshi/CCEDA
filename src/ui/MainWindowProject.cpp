@@ -307,8 +307,13 @@ void MainWindow::projectOpened()
   updateMeshExportAction();
 }
 
-void MainWindow::displayProjectGeometry()
+void MainWindow::displayProjectGeometry(DisplayTimings* timings)
 {
+  const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+  };
+  const auto uiDisplayStart = std::chrono::steady_clock::now();
   committedMeshSettings_.reset();
   committedMeshConstraints_.reset();
   acceptedQuality_.reset();
@@ -323,13 +328,24 @@ void MainWindow::displayProjectGeometry()
   qualityPanel_->clearQuality();
   meshIssueElementIds_.clear();
   properties_->setRowCount(0);
+  const auto treeStart = std::chrono::steady_clock::now();
   populateModel(document_);
+  if (timings)
+  {
+    timings->modelTreePopulateMs = elapsedMs(treeStart);
+  }
   {
     const QSignalBlocker blocker(meshSurfaceAction_);
     meshSurfaceAction_->setChecked(false);
   }
   meshSurfaceAction_->setEnabled(false);
+  const auto viewportStart = std::chrono::steady_clock::now();
   viewportController_->displayCurrentGeometry();
+  if (timings)
+  {
+    timings->viewportDisplayMs = elapsedMs(viewportStart);
+    timings->totalMs = elapsedMs(uiDisplayStart);
+  }
   geometryValidationPanel_->checkGeometry(document_.revision);
   outputTabs_->setCurrentWidget(geometryValidationPanel_);
   const bool meshable = hasMeshableGeometry();

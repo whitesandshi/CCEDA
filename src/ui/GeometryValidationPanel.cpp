@@ -8,6 +8,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QTableView>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
@@ -205,20 +206,20 @@ GeometryValidationPanel::GeometryValidationPanel(
   headerLayout->addWidget(redoRepairButton_);
   layout->addLayout(headerLayout);
 
-  auto* table = new QTableView(this);
-  table->setObjectName("geometryValidationTable");
-  table->setAccessibleName(tr("Solid B-Rep results"));
-  table->setAccessibleDescription(tr("Activate a row to locate the Solid in the model."));
-  model_ = new ReportModel(table);
-  table->setModel(model_);
-  table->setSelectionBehavior(QAbstractItemView::SelectRows);
-  table->setSelectionMode(QAbstractItemView::SingleSelection);
-  table->setAlternatingRowColors(true);
-  table->verticalHeader()->hide();
-  table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-  table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-  table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-  layout->addWidget(table);
+  solidTable_ = new QTableView(this);
+  solidTable_->setObjectName("geometryValidationTable");
+  solidTable_->setAccessibleName(tr("Solid B-Rep results"));
+  solidTable_->setAccessibleDescription(tr("Activate a row to locate the Solid in the model."));
+  model_ = new ReportModel(solidTable_);
+  solidTable_->setModel(model_);
+  solidTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  solidTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+  solidTable_->setAlternatingRowColors(true);
+  solidTable_->verticalHeader()->hide();
+  solidTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  solidTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  solidTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  layout->addWidget(solidTable_);
 
   issuesTable_ = new QTableView(this);
   issuesTable_->setObjectName("geometryIssuesTable");
@@ -237,7 +238,7 @@ GeometryValidationPanel::GeometryValidationPanel(
   issuesTable_->setVisible(false);
   layout->addWidget(issuesTable_);
 
-  connect(table, &QTableView::activated, this, [this](const QModelIndex& index) {
+  connect(solidTable_, &QTableView::activated, this, [this](const QModelIndex& index) {
     const auto& check = model_->check(index.row());
     if (check.revision == revision_)
     {
@@ -251,8 +252,26 @@ GeometryValidationPanel::GeometryValidationPanel(
       emit solidActivated(revision_, entry.targetId);
     }
   });
+  connect(solidTable_->selectionModel(), &QItemSelectionModel::currentRowChanged,
+          this, [this](const QModelIndex& current) {
+            if (current.isValid() && issuesTable_ && issuesTable_->selectionModel())
+            {
+              const QSignalBlocker blocker(issuesTable_->selectionModel());
+              issuesTable_->clearSelection();
+              issuesTable_->setCurrentIndex({});
+            }
+            updateRepairButtons();
+          });
   connect(issuesTable_->selectionModel(), &QItemSelectionModel::currentRowChanged,
-          this, [this](const QModelIndex&) { updateRepairButtons(); });
+          this, [this](const QModelIndex& current) {
+            if (current.isValid() && solidTable_ && solidTable_->selectionModel())
+            {
+              const QSignalBlocker blocker(solidTable_->selectionModel());
+              solidTable_->clearSelection();
+              solidTable_->setCurrentIndex({});
+            }
+            updateRepairButtons();
+          });
   connect(autoHealButton_, &QPushButton::clicked, this, [this] {
     if (revision_ != 0 && latestReport_.revision == revision_
         && latestReport_.status == domain::GeometryValidationReportStatus::Completed)
@@ -261,10 +280,9 @@ GeometryValidationPanel::GeometryValidationPanel(
     }
   });
   connect(repairSelectedButton_, &QPushButton::clicked, this, [this] {
-    const auto current = issuesTable_->currentIndex();
-    if (revision_ != 0 && current.isValid() && current.row() < issueModel_->rowCount({}))
+    if (const auto issue = selectedIssue(); revision_ != 0 && issue.has_value())
     {
-      emit repairIssueRequested(revision_, issueModel_->issue(current.row()));
+      emit repairIssueRequested(revision_, *issue);
     }
   });
   connect(undoRepairButton_, &QPushButton::clicked, this, [this] { emit undoRepairRequested(); });
@@ -296,6 +314,27 @@ std::optional<domain::GeometryValidationReport> GeometryValidationPanel::latestR
   return std::nullopt;
 }
 
+std::optional<domain::GeometryIssue> GeometryValidationPanel::selectedIssue() const
+{
+  if (issuesTable_ && issuesTable_->currentIndex().isValid())
+  {
+    const int row = issuesTable_->currentIndex().row();
+    if (row >= 0 && row < issueModel_->rowCount({}))
+    {
+      return issueModel_->issue(row);
+    }
+  }
+  if (solidTable_ && solidTable_->currentIndex().isValid())
+  {
+    const int row = solidTable_->currentIndex().row();
+    if (row >= 0 && row < model_->rowCount({}))
+    {
+      return model_->check(row).issue;
+    }
+  }
+  return std::nullopt;
+}
+
 void GeometryValidationPanel::updateRepairButtons()
 {
   const bool ready = !healingBusy_ && !checking_ && revision_ != 0
@@ -307,13 +346,12 @@ void GeometryValidationPanel::updateRepairButtons()
       return issue.repairability == domain::GeometryIssueRepairability::SafeAutomatic;
     });
   bool hasRepairableSelection = false;
-  if (ready && issuesTable_ && issuesTable_->currentIndex().isValid())
+  if (ready)
   {
-    const int row = issuesTable_->currentIndex().row();
-    if (row >= 0 && row < issueModel_->rowCount({}))
+    if (const auto issue = selectedIssue(); issue.has_value())
     {
       hasRepairableSelection =
-        issueModel_->issue(row).repairability != domain::GeometryIssueRepairability::None;
+        issue->repairability != domain::GeometryIssueRepairability::None;
     }
   }
   autoHealButton_->setEnabled(hasSafe);

@@ -293,7 +293,7 @@ int runGenerationJob(
   const std::string nativeInputPath = QFile::encodeName(*inputPath).toStdString();
   const auto importRun = guard.runMonitored(
     "loading-geometry", 15, [&](QString& workError) -> bool {
-      gmsh::logger::start();
+      GmshLoggerScope loggerScope(diagnosticLog);
       gmsh::clear();
       gmsh::model::add("mesh-job");
       gmsh::vectorpair importedDimTags;
@@ -321,8 +321,7 @@ int runGenerationJob(
         }
       }
       std::sort(importedSurfaceTags.begin(), importedSurfaceTags.end());
-      drainGmshLogger(diagnosticLog);
-      gmsh::logger::stop();
+      loggerScope.finish();
       if (importedVolumeTags.empty())
       {
         workError = "Gmsh SDK imported no 3D volumes from input.brep";
@@ -530,6 +529,35 @@ int runGenerationJob(
     gmsh::vectorpair allModelEntities;
     gmsh::model::getEntities(allModelEntities);
     gmsh::option::setNumber("Mesh.MeshOnlyVisible", 1.0);
+    // Keep AbortOnError=0 during per-Solid generate(3) so Gmsh always clears its
+    // internal CTX::lock on error instead of throwing past lock=0 and wedging
+    // subsequent Solids with "I'm busy! Ask me that later...".
+    gmsh::option::setNumber("General.AbortOnError", 0.0);
+
+    const auto reinitializeGmshForRecovery = [&]() {
+      try
+      {
+        if (gmsh::isInitialized() != 0)
+        {
+          gmsh::finalize();
+        }
+        gmsh::initialize(0, nullptr, /*readConfigFiles=*/false, /*run=*/false);
+        gmsh::option::setNumber("General.Terminal", 0.0);
+        gmsh::option::setNumber("General.Verbosity", 4.0);
+        gmsh::option::setNumber("General.AbortOnError", 0.0);
+        gmsh::model::add("mesh-job");
+        gmsh::vectorpair recoveryDimTags;
+        gmsh::model::occ::importShapes(
+          nativeInputPath, recoveryDimTags, /*highestDimOnly=*/true, "brep");
+        gmsh::model::occ::synchronize();
+        allModelEntities.clear();
+        gmsh::model::getEntities(allModelEntities);
+        gmsh::option::setNumber("Mesh.MeshOnlyVisible", 1.0);
+      }
+      catch (...)
+      {
+      }
+    };
 
     QStringList failedGeometryIds;
     QStringList succeededGeometryIds;
@@ -572,9 +600,24 @@ int runGenerationJob(
       const domain::MeshNodeId nextNodeBefore = nextNodeId;
       const domain::MeshElementId nextElementBefore = nextElementId;
 
+      const auto& bounds = mapped.region->brepBoundsMm;
+      const double sdx = bounds[3] - bounds[0];
+      const double sdy = bounds[4] - bounds[1];
+      const double sdz = bounds[5] - bounds[2];
+      const double solidDiagMm = std::sqrt(sdx * sdx + sdy * sdy + sdz * sdz);
+      domain::MeshGenerationSettings solidSettings = effectiveSettings;
+      if (solidSettings.maximumSizeMm == 0.0
+          && std::isfinite(solidDiagMm) && solidDiagMm > 0.0
+          && modelDiagonalMm > 0.0 && solidDiagMm < modelDiagonalMm)
+      {
+        solidSettings.maximumSizeMm =
+          std::max(solidSettings.minimumSizeMm, 0.1 * solidDiagMm);
+      }
+
+      bool returnedNormally = false;
       const auto solidRun = guard.runMonitored(
         "generating-volume", percent, [&](QString& workError) -> bool {
-          gmsh::logger::start();
+          GmshLoggerScope loggerScope(diagnosticLog);
           gmsh::model::mesh::clear();
           gmsh::model::setVisibility(allModelEntities, 0, /*recursive=*/true);
 
@@ -590,22 +633,30 @@ int runGenerationJob(
           std::unordered_set<int> visibleSurfaces(
             mapped.surfaceTags.begin(), mapped.surfaceTags.end());
           if (!applyLocalSizeFields(
-              resolvedLocalConstraints, effectiveSettings, modelDiagonalMm,
+              resolvedLocalConstraints, solidSettings, modelDiagonalMm,
               &visibleVolumes, &visibleSurfaces, workError))
           {
-            drainGmshLogger(diagnosticLog);
-            gmsh::logger::stop();
+            loggerScope.finish();
+            returnedNormally = true;
             return false;
           }
           gmsh::model::setVisibility(solidVolumes, 1, /*recursive=*/true);
 
           gmsh::model::mesh::generate(3);
 
+          QString firstGmshError;
+          loggerScope.finish(&firstGmshError);
+          if (!firstGmshError.isEmpty())
+          {
+            workError = firstGmshError;
+            returnedNormally = true;
+            return false;
+          }
+
           GmshNodeCoordinateLookup nodeLookup;
           if (!nodeLookup.populate(workError))
           {
-            drainGmshLogger(diagnosticLog);
-            gmsh::logger::stop();
+            returnedNormally = true;
             return false;
           }
 
@@ -617,8 +668,7 @@ int runGenerationJob(
                   faceGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
                   nextNodeId, nextElementId, neutralMesh, solidTriangles, workError))
             {
-              drainGmshLogger(diagnosticLog);
-              gmsh::logger::stop();
+              returnedNormally = true;
               return false;
             }
           }
@@ -629,14 +679,12 @@ int runGenerationJob(
                   solidGeomIndex, solidGeomIndex, nodeLookup, localNodeMap,
                   nextNodeId, nextElementId, neutralMesh, solidTetrahedra, workError))
             {
-              drainGmshLogger(diagnosticLog);
-              gmsh::logger::stop();
+              returnedNormally = true;
               return false;
             }
           }
 
-          drainGmshLogger(diagnosticLog);
-          gmsh::logger::stop();
+          returnedNormally = true;
           if (solidTriangles == 0 || solidTetrahedra == 0)
           {
             workError = QString(
@@ -660,12 +708,19 @@ int runGenerationJob(
         neutralMesh.elements.resize(elementsBefore);
         nextNodeId = nextNodeBefore;
         nextElementId = nextElementBefore;
-        try
+        if (!returnedNormally)
         {
-          gmsh::model::mesh::clear();
+          reinitializeGmshForRecovery();
         }
-        catch (...)
+        else
         {
+          try
+          {
+            gmsh::model::mesh::clear();
+          }
+          catch (...)
+          {
+          }
         }
         const QString reason = solidRun.error.isEmpty()
           ? QStringLiteral("Gmsh failed to generate volume mesh")
@@ -751,22 +806,28 @@ int runGenerationJob(
 
     const auto conformalRun = guard.runMonitored(
       "generating-volume", 35, [&](QString& workError) -> bool {
-        gmsh::logger::start();
+        GmshLoggerScope loggerScope(diagnosticLog);
+        gmsh::option::setNumber("General.AbortOnError", 0.0);
         if (!applyLocalSizeFields(
             resolvedLocalConstraints, effectiveSettings, modelDiagonalMm,
             nullptr, nullptr, workError))
         {
-          drainGmshLogger(diagnosticLog);
-          gmsh::logger::stop();
+          loggerScope.finish();
           return false;
         }
         gmsh::model::mesh::generate(3);
 
+        QString firstGmshError;
+        loggerScope.finish(&firstGmshError);
+        if (!firstGmshError.isEmpty())
+        {
+          workError = firstGmshError;
+          return false;
+        }
+
         GmshNodeCoordinateLookup nodeLookup;
         if (!nodeLookup.populate(workError))
         {
-          drainGmshLogger(diagnosticLog);
-          gmsh::logger::stop();
           return false;
         }
 
@@ -790,8 +851,6 @@ int runGenerationJob(
             {
               workError = QString("Gmsh surface tag %1 has no mapped source Face GeometryId")
                 .arg(sTag);
-              drainGmshLogger(diagnosticLog);
-              gmsh::logger::stop();
               return false;
             }
             if (!appendEntityElements(
@@ -800,8 +859,6 @@ int runGenerationJob(
                   sharedNodeMap, nextNodeId, nextElementId, neutralMesh,
                   regionTriangles, workError))
             {
-              drainGmshLogger(diagnosticLog);
-              gmsh::logger::stop();
               return false;
             }
           }
@@ -813,8 +870,6 @@ int runGenerationJob(
                   sharedNodeMap, nextNodeId, nextElementId, neutralMesh,
                   regionTetrahedra, workError))
             {
-              drainGmshLogger(diagnosticLog);
-              gmsh::logger::stop();
               return false;
             }
           }
@@ -823,8 +878,6 @@ int runGenerationJob(
             workError = QString("Conformal region %1 (%2) produced no tetrahedra")
               .arg(static_cast<qulonglong>(mapped.region->regionId))
               .arg(mapped.region->solidGeometryId);
-            drainGmshLogger(diagnosticLog);
-            gmsh::logger::stop();
             return false;
           }
 
@@ -850,8 +903,6 @@ int runGenerationJob(
           });
         }
 
-        drainGmshLogger(diagnosticLog);
-        gmsh::logger::stop();
         if (totalTriangles == 0 || totalTetrahedra == 0)
         {
           workError = "Conformal mesh produced no Triangle3 or Tetrahedron4 elements";

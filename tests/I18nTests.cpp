@@ -89,6 +89,9 @@ int main(int argc, char* argv[])
 
   expect(QCoreApplication::translate("cceda::ui::MainWindow", "File") == QStringLiteral("文件"),
          "MainWindow menu translates to Simplified Chinese");
+  expect(QCoreApplication::translate("cceda::ui::MainWindow", "STEP ReadFile")
+             == QStringLiteral("STEP 文件读取 (ReadFile)"),
+         "MainWindow STEP import timing label translates to Simplified Chinese");
   expect(QCoreApplication::translate("cceda::ui::OccViewportWidget", "3D model view")
              == QStringLiteral("三维模型视图"),
          "OccViewportWidget accessible name translates to Simplified Chinese");

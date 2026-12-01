@@ -17,6 +17,7 @@ enum class HealingActionKind
   SolidifyShells,
   RemoveSmallFeatures,
   FragmentSolids,
+  RepairInvalidBrep,
 };
 
 enum class HealingClassification
@@ -38,6 +39,7 @@ enum class HealingClassification
   case HealingActionKind::SolidifyShells:
   case HealingActionKind::RemoveSmallFeatures:
   case HealingActionKind::FragmentSolids:
+  case HealingActionKind::RepairInvalidBrep:
     return HealingClassification::NeedsConfirmation;
   }
   return HealingClassification::NeedsConfirmation;

@@ -67,6 +67,36 @@ std::string newIssueUuid()
   return QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
 }
 
+bool isRepairableInvalidSolid(const TopoDS_Shape& shape)
+{
+  if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID)
+  {
+    return false;
+  }
+  try
+  {
+    ShapeAncestors edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    if (edgeFaces.IsEmpty())
+    {
+      return false;
+    }
+    for (int i = 1; i <= edgeFaces.Extent(); ++i)
+    {
+      const TopoDS_Edge edge = TopoDS::Edge(edgeFaces.FindKey(i));
+      if (!BRep_Tool::Degenerated(edge) && edgeFaces.FindFromIndex(i).Extent() == 1)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+  catch (const Standard_Failure&)
+  {
+    return false;
+  }
+}
+
 domain::SolidBrepCheckResult checkShape(
   domain::GeometryRevision revision, const std::string& targetId,
   const TopoDS_Shape& shape)
@@ -103,7 +133,9 @@ domain::SolidBrepCheckResult checkShape(
     domain::GeometryIssueCategory::Validity,
     domain::GeometryIssueSeverity::Error,
     "geometry.validation.invalidBrep",
-    domain::GeometryIssueRepairability::None,
+    isRepairableInvalidSolid(shape)
+      ? domain::GeometryIssueRepairability::NeedsConfirmation
+      : domain::GeometryIssueRepairability::None,
     targetId,
     std::nullopt};
   return result;
@@ -1267,7 +1299,9 @@ domain::GeometryValidationReport OccGeometryValidationService::checkDocumentBrep
           domain::GeometryIssueCategory::Validity,
           domain::GeometryIssueSeverity::Error,
           "geometry.validation.invalidBrep",
-          domain::GeometryIssueRepairability::None,
+          isRepairableInvalidSolid(item.shape)
+            ? domain::GeometryIssueRepairability::NeedsConfirmation
+            : domain::GeometryIssueRepairability::None,
           entity.id,
           std::nullopt};
       }

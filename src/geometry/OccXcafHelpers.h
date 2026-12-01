@@ -25,7 +25,8 @@ struct OccPreparedGeometry final : PreparedProjectGeometry
   domain::GeometryRevision revision,
   const std::string& sourceName,
   std::vector<domain::GeometryDocument::SourceLengthUnit> sourceLengthUnits = {},
-  bool checkSourceUnits = false);
+  bool checkSourceUnits = false,
+  domain::GeometryImportTimings* timings = nullptr);
 
 [[nodiscard]] bool serializeOccXcafToBytes(
   const occ::handle<TDocStd_Document>& document,

@@ -213,6 +213,22 @@ struct GmshNodeCoordinateLookup
 };
 
 void drainGmshLogger(std::vector<std::string>& sink);
+
+class GmshLoggerScope
+{
+public:
+  explicit GmshLoggerScope(std::vector<std::string>& sink);
+  ~GmshLoggerScope();
+
+  GmshLoggerScope(const GmshLoggerScope&) = delete;
+  GmshLoggerScope& operator=(const GmshLoggerScope&) = delete;
+
+  void finish(QString* outFirstError = nullptr);
+
+private:
+  std::vector<std::string>& sink_;
+  bool active_ = false;
+};
 [[nodiscard]] bool collectBoundarySurfaces(
   const std::vector<int>& volumeTags,
   std::vector<int>& outSurfaceTags,
