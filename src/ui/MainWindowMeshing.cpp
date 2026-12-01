@@ -18,11 +18,44 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <unordered_set>
 #include <utility>
 
 namespace cceda::ui
 {
-void MainWindow::startMeshing()
+namespace
+{
+void appendUniqueIds(std::vector<std::string>& destination,
+                     const std::vector<std::string>& additions)
+{
+  std::unordered_set<std::string> seen(destination.begin(), destination.end());
+  for (const std::string& id : additions)
+  {
+    if (!id.empty() && seen.insert(id).second)
+    {
+      destination.push_back(id);
+    }
+  }
+}
+
+QString formatTargetListSummary(const QStringList& ids, const QString& moreTemplate)
+{
+  constexpr int MaxListedTargets = 10;
+  QStringList shown;
+  const int shownCount = std::min<int>(static_cast<int>(ids.size()), MaxListedTargets);
+  for (int i = 0; i < shownCount; ++i)
+  {
+    shown.append(ids[i]);
+  }
+  if (ids.size() > MaxListedTargets)
+  {
+    shown.append(moreTemplate.arg(static_cast<qulonglong>(ids.size() - MaxListedTargets)));
+  }
+  return shown.join(", ");
+}
+}
+
+void MainWindow::startMeshing(std::vector<std::string> excludedSolidIds)
 {
   if (meshingActive_ || importProgress_ || projectProgress_ || meshPresentationPending_ ||
       healingActive_ || snapshotService_ == nullptr || meshingController_ == nullptr)
@@ -63,31 +96,53 @@ void MainWindow::startMeshing()
   }
   if (gate.status == domain::MeshingGateStatus::ConfirmSkipBlockedSolids)
   {
-    constexpr std::size_t MaxListedTargets = 10;
-    QStringList blockedNames;
-    const std::size_t shownCount = std::min(gate.blockedTargetIds.size(), MaxListedTargets);
-    for (std::size_t i = 0; i < shownCount; ++i)
+    const std::unordered_set<std::string> alreadyExcluded(
+      excludedSolidIds.cbegin(), excludedSolidIds.cend());
+    const bool hasUnconfirmedBlocked = std::any_of(
+      gate.blockedTargetIds.cbegin(), gate.blockedTargetIds.cend(),
+      [&](const std::string& id) { return alreadyExcluded.count(id) == 0; });
+    if (hasUnconfirmedBlocked)
     {
-      blockedNames.append(QString::fromStdString(gate.blockedTargetIds[i]));
-    }
-    if (gate.blockedTargetIds.size() > MaxListedTargets)
-    {
-      blockedNames.append(tr("... (+%1 more)").arg(
-        static_cast<qulonglong>(gate.blockedTargetIds.size() - MaxListedTargets)));
-    }
-    const auto answer = QMessageBox::question(
-      this,
-      tr("Skip Blocked Solids?"),
-      tr("Geometry validation blocked %1 target(s):\n%2\n\nSkip blocked solids and mesh the remaining %3 valid solid(s) in independent mode?")
-        .arg(static_cast<qulonglong>(gate.blockedTargetIds.size()))
-        .arg(blockedNames.join(", "))
-        .arg(static_cast<qulonglong>(gate.validMeshableSolidCount)),
-      QMessageBox::Yes | QMessageBox::No,
-      QMessageBox::No);
-    if (answer != QMessageBox::Yes)
-    {
-      statusBar()->showMessage(tr("Meshing cancelled before skipping blocked solids"));
-      return;
+      constexpr std::size_t MaxListedTargets = 10;
+      QStringList blockedNames;
+      const std::size_t shownCount = std::min(gate.blockedTargetIds.size(), MaxListedTargets);
+      for (std::size_t i = 0; i < shownCount; ++i)
+      {
+        blockedNames.append(QString::fromStdString(gate.blockedTargetIds[i]));
+      }
+      if (gate.blockedTargetIds.size() > MaxListedTargets)
+      {
+        blockedNames.append(tr("... (+%1 more)").arg(
+          static_cast<qulonglong>(gate.blockedTargetIds.size() - MaxListedTargets)));
+      }
+      const std::unordered_set<std::string> blockedSet(
+        gate.blockedTargetIds.cbegin(), gate.blockedTargetIds.cend());
+      std::size_t remainingValidCount = 0;
+      for (const domain::GeometryEntity& entity : document_.entities)
+      {
+        if (entity.kind == domain::GeometryKind::Solid
+            && entity.valid && entity.meshable
+            && blockedSet.count(entity.id) == 0
+            && alreadyExcluded.count(entity.id) == 0)
+        {
+          ++remainingValidCount;
+        }
+      }
+      const auto answer = QMessageBox::question(
+        this,
+        tr("Skip Blocked Solids?"),
+        tr("Geometry validation blocked %1 target(s):\n%2\n\nSkip blocked solids and mesh the remaining %3 valid solid(s) in independent mode?")
+          .arg(static_cast<qulonglong>(gate.blockedTargetIds.size()))
+          .arg(blockedNames.join(", "))
+          .arg(static_cast<qulonglong>(remainingValidCount)),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+      if (answer != QMessageBox::Yes)
+      {
+        statusBar()->showMessage(tr("Meshing cancelled before skipping blocked solids"));
+        return;
+      }
+      appendUniqueIds(excludedSolidIds, gate.blockedTargetIds);
     }
   }
 
@@ -109,6 +164,7 @@ void MainWindow::startMeshing()
   pendingMeshConstraints_ = meshingPanel_->localConstraints();
   pendingMeshSettingsDigest_ = persistence::computeMeshSettingsDigest(
     *pendingMeshSettings_, *pendingMeshConstraints_);
+  pendingExcludedSolidIds_ = excludedSolidIds;
   snapshotDirectory_ = std::move(snapshotDirectory);
   snapshotCancellationRequested_ = false;
   lastMeshingStage_.clear();
@@ -128,6 +184,7 @@ void MainWindow::startMeshing()
       std::filesystem::path(snapshotDirectory_->path().toStdWString()),
       meshingConfiguration_.maximumGeometryBytes,
       meshingPanel_->mode(),
+      std::move(excludedSolidIds),
   };
   const auto service = snapshotService_;
   snapshotWatcher_.setFuture(
@@ -552,6 +609,11 @@ void MainWindow::meshPresentationFinished()
 
 void MainWindow::meshingFailed(const application::MeshingJobFailure& failure)
 {
+  const auto prevExcluded = pendingExcludedSolidIds_;
+  const auto prevMode = pendingMeshSettings_
+    ? pendingMeshSettings_->mode
+    : meshingPanel_->mode();
+
   meshingPanel_->showFailure(
     failure.code, failure.detail, failure.attemptCount);
   if (document_.revision > 0 && !pendingMeshJobId_.isEmpty())
@@ -576,6 +638,41 @@ void MainWindow::meshingFailed(const application::MeshingJobFailure& failure)
   statusBar()->showMessage(tr("Meshing failed: %1").arg(failure.code));
   appendLog(tr("%1 [%2]: %3").arg(failure.code, failure.stage, failure.detail));
   finishMeshingTask();
+
+  if (failure.code == QLatin1String("MESH_VOLUME_GENERATION_FAILED")
+      && prevMode == domain::MeshGenerationMode::IndependentSolids
+      && !failure.sourceGeometryIds.isEmpty()
+      && !failure.succeededGeometryIds.isEmpty()
+      && document_.revision > 0
+      && document_.revision == failure.sourceGeometryRevision)
+  {
+    const QString failedSummary = formatTargetListSummary(
+      failure.sourceGeometryIds, tr("... (+%1 more)"));
+    const auto answer = QMessageBox::question(
+      this,
+      tr("Retain Successful Solids?"),
+      tr("Volume meshing failed for %1 Solid(s):\n%2\n\nSkip failed solid(s) and re-run meshing for the remaining %3 healthy solid(s) in independent mode?")
+        .arg(static_cast<qulonglong>(failure.sourceGeometryIds.size()))
+        .arg(failedSummary)
+        .arg(static_cast<qulonglong>(failure.succeededGeometryIds.size())),
+      QMessageBox::Yes | QMessageBox::No,
+      QMessageBox::No);
+    if (answer == QMessageBox::Yes)
+    {
+      std::vector<std::string> mergedExcluded = prevExcluded;
+      std::vector<std::string> failedIds;
+      failedIds.reserve(static_cast<std::size_t>(failure.sourceGeometryIds.size()));
+      for (const QString& id : failure.sourceGeometryIds)
+      {
+        failedIds.push_back(id.toStdString());
+      }
+      appendUniqueIds(mergedExcluded, failedIds);
+      appendLog(tr("Retaining %1 healthy solid(s); excluding %2 failed solid(s).")
+        .arg(static_cast<qulonglong>(failure.succeededGeometryIds.size()))
+        .arg(static_cast<qulonglong>(failure.sourceGeometryIds.size())));
+      startMeshing(std::move(mergedExcluded));
+    }
+  }
 }
 
 void MainWindow::meshingCancelled(const application::MeshingJobCancellation& cancellation)
@@ -646,6 +743,7 @@ void MainWindow::finishMeshingTask()
   pendingMeshSettingsDigest_.clear();
   pendingMeshSettings_.reset();
   pendingMeshConstraints_.reset();
+  pendingExcludedSolidIds_.clear();
   lastMeshingStage_.clear();
   updateMeshExportAction();
 }

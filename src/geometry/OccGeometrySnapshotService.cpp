@@ -378,6 +378,9 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
       }
     }
 
+    const std::unordered_set<std::string> excludedSolidIds(
+      request.excludedSolidIds.begin(), request.excludedSolidIds.end());
+
     for (const domain::GeometryEntity& entity : topologyDoc.entities)
     {
       if (entity.kind == domain::GeometryKind::Part && entity.solidCount == 0)
@@ -391,6 +394,11 @@ GeometrySnapshotResult OccGeometrySnapshotService::createSnapshot(
       if (!entity.valid || !entity.meshable)
       {
         snapshot.exclusions.push_back({entity.id, "INVALID_SOLID"});
+        continue;
+      }
+      if (excludedSolidIds.find(entity.id) != excludedSolidIds.end())
+      {
+        snapshot.exclusions.push_back({entity.id, "EXCLUDED_BY_USER"});
         continue;
       }
 

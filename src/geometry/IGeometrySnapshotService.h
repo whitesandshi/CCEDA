@@ -21,6 +21,7 @@ struct GeometrySnapshotRequest
   std::filesystem::path outputDirectory;
   std::uint64_t maximumSnapshotBytes = 0;
   domain::MeshGenerationMode mode = domain::MeshGenerationMode::IndependentSolids;
+  std::vector<std::string> excludedSolidIds;
 };
 
 struct GeometrySnapshotRegion

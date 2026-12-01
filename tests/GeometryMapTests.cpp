@@ -286,6 +286,29 @@ int main()
   expect(read(unmappedFace).error == GeometryMapReadErrorCode::InvalidSharedFace,
     "brepFaces referencing a face outside the declared region are rejected");
 
+  QJsonObject userExcludedMap = validMap();
+  QJsonArray userExcludedList = userExcludedMap.value("excluded").toArray();
+  userExcludedList.append(QJsonObject{
+    {"geometryId", "solid/user-skipped"},
+    {"reasonCode", "EXCLUDED_BY_USER"},
+  });
+  userExcludedMap.insert("excluded", userExcludedList);
+  const GeometryMapReadResult userExcluded = read(userExcludedMap);
+  expect(userExcluded.succeeded() && userExcluded.map->exclusions.size() == 2
+      && userExcluded.map->exclusions[1].geometryId == "solid/user-skipped"
+      && userExcluded.map->exclusions[1].reasonCode == "EXCLUDED_BY_USER",
+    "EXCLUDED_BY_USER exclusion reason code is accepted and retained");
+
+  QJsonObject badReasonMap = validMap();
+  badReasonMap.insert("excluded", QJsonArray{
+    QJsonObject{
+      {"geometryId", "solid/bad-reason"},
+      {"reasonCode", "UNKNOWN_REASON"},
+    },
+  });
+  expect(read(badReasonMap).error == GeometryMapReadErrorCode::InvalidExclusion,
+    "unknown exclusion reason codes are rejected");
+
   if (failures == 0)
   {
     std::cout << "Geometry map tests passed.\n";

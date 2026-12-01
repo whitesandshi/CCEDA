@@ -61,6 +61,7 @@ constexpr double kOverlapVolumeThresholdMm3 = 1.0e-9;
 constexpr std::size_t kMaxFacesForAutomaticBopCheck = 512;
 constexpr std::size_t kMaxFreeformFacesForAutomaticBopCheck = 24;
 constexpr std::size_t kMaxBsplinePolesForAutomaticBopCheck = 512;
+constexpr std::size_t kMaxBsplineAxisPolesForAutomaticBopCheck = 32;
 
 std::string newIssueUuid()
 {
@@ -368,6 +369,12 @@ bool solidExceedsAutoBopBudget(const TopoDS_Shape& shape,
         const int nu = std::max(0, surf.NbUPoles());
         const int nv = std::max(0, surf.NbVPoles());
         totalPoles += static_cast<std::size_t>(nu) * static_cast<std::size_t>(nv);
+        if (static_cast<std::size_t>(nu) > kMaxBsplineAxisPolesForAutomaticBopCheck
+            || static_cast<std::size_t>(nv) > kMaxBsplineAxisPolesForAutomaticBopCheck)
+        {
+          outMetricValue = static_cast<std::size_t>(std::max(nu, nv));
+          return true;
+        }
         if (freeformFaces > kMaxFreeformFacesForAutomaticBopCheck
             || totalPoles > kMaxBsplinePolesForAutomaticBopCheck)
         {

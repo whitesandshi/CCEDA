@@ -282,6 +282,52 @@ int runCooperativeCancelMockWorker()
   return 0;
 }
 
+int runPartialFailureMockWorker()
+{
+  auto send = [](const QString& type, const QString& jobId, const QJsonObject& payload) {
+    static int seq = 0;
+    const QJsonObject msg{
+      {"type", type},
+      {"protocol", QJsonObject{{"major", 0}, {"minor", 1}}},
+      {"messageId", QString::number(++seq)},
+      {"jobId", jobId},
+      {"timestampUtc", "2026-12-01T00:00:00.000Z"},
+      {"payload", payload},
+    };
+    const QByteArray line = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
+    std::fflush(stdout);
+  };
+  send("hello", "", QJsonObject{
+    {"workerVersion", "fake"},
+    {"buildId", "fake"},
+    {"backendId", "gmsh"},
+    {"backendVersion", "4.15.2"},
+    {"capabilities", QJsonObject{
+      {"dimensions", QJsonArray{3}},
+      {"elementTypes", QJsonArray{"Triangle3", "Tetrahedron4"}},
+      {"modes", QJsonArray{"independent-solids"}},
+      {"quality", true},
+    }},
+  });
+  char lineBuf[8192];
+  if (std::fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr)
+  {
+    return 1;
+  }
+  const QJsonObject ack = QJsonDocument::fromJson(QByteArray(lineBuf)).object();
+  const QString jobId = ack.value("jobId").toString();
+  send("error", jobId, QJsonObject{
+    {"code", "MESH_VOLUME_GENERATION_FAILED"},
+    {"stage", "generating-volume"},
+    {"detail", "Independent meshing failed for 1 of 2 Solid(s)"},
+    {"retryable", true},
+    {"sourceGeometryIds", QJsonArray{"geometry/1/0:1:1:15./solid/1"}},
+    {"succeededGeometryIds", QJsonArray{"geometry/1/0:1:1:5./solid/1"}},
+  });
+  return 1;
+}
+
 RunOutcome runForcedCancellation(
   const cceda::meshing::GmshWorkerLaunchRequest& request)
 {
@@ -408,6 +454,10 @@ int main(int argc, char* argv[])
     if (ws.contains("cooperative-cancel"))
     {
       return runCooperativeCancelMockWorker();
+    }
+    if (ws.contains("partial-failure"))
+    {
+      return runPartialFailureMockWorker();
     }
     return runIncompatibleWorker();
   }
@@ -626,6 +676,34 @@ int main(int argc, char* argv[])
     || !expect(!QFileInfo(QDir(cooperativeWorkspace.path()).filePath(
       "output/result.json")).exists(),
       "cancelled job retained a result manifest"))
+  {
+    return 1;
+  }
+
+  QTemporaryDir partialFailWorkspace(QDir(QDir::tempPath()).filePath("cceda-partial-failure-XXXXXX"));
+  if (!expect(partialFailWorkspace.isValid(), "partial-failure workspace is unavailable")
+    || !expect(writeRequest(partialFailWorkspace.path(), stepPath, 1),
+      "cannot write partial-failure request"))
+  {
+    return 1;
+  }
+  const RunOutcome partialFail = runClient({
+    QString::fromLocal8Bit(argv[0]),
+    gmshPath,
+    partialFailWorkspace.path(),
+    "client-test-partial-fail",
+    1,
+    "client-test",
+    {},
+  });
+  if (!expect(!partialFail.timedOut, "partial-failure mock timed out")
+    || !expect(partialFail.failure.has_value(), "partial-failure mock did not emit failure")
+    || !expect(partialFail.failure->code == "MESH_VOLUME_GENERATION_FAILED",
+      "partial-failure code mismatch")
+    || !expect(partialFail.failure->sourceGeometryIds == QStringList{"geometry/1/0:1:1:15./solid/1"},
+      "partial-failure sourceGeometryIds mismatch")
+    || !expect(partialFail.failure->succeededGeometryIds == QStringList{"geometry/1/0:1:1:5./solid/1"},
+      "partial-failure succeededGeometryIds mismatch"))
   {
     return 1;
   }

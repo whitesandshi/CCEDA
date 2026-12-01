@@ -10,6 +10,9 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Builder.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -390,6 +393,65 @@ int main()
         || rotOverlaps != 1 || !foundRotOverlap || rotGaps != 0)
     {
       std::cerr << "Rotated touching boxes must pass separating-plane check without false overlap\n";
+      return 1;
+    }
+  }
+
+  // High pole-count along a single B-Spline axis (40x4 = 160 total poles <= 512,
+  // but nu = 40 > 32) must skip automatic deep BOP check with GEO_DEEP_CHECK_SKIPPED.
+  {
+    constexpr int kUPoles = 40;
+    constexpr int kVPoles = 4;
+    NCollection_Array2<gp_Pnt> poles(1, kUPoles, 1, kVPoles);
+    for (int i = 1; i <= kUPoles; ++i)
+    {
+      for (int j = 1; j <= kVPoles; ++j)
+      {
+        poles.SetValue(i, j, gp_Pnt(static_cast<double>(i), static_cast<double>(j), 0.0));
+      }
+    }
+    constexpr int kUKnots = 38;
+    NCollection_Array1<double> uKnots(1, kUKnots);
+    NCollection_Array1<int> uMults(1, kUKnots);
+    for (int i = 1; i <= kUKnots; ++i)
+    {
+      uKnots.SetValue(i, static_cast<double>(i - 1) / static_cast<double>(kUKnots - 1));
+      uMults.SetValue(i, (i == 1 || i == kUKnots) ? 4 : 1);
+    }
+    NCollection_Array1<double> vKnots(1, 2);
+    NCollection_Array1<int> vMults(1, 2);
+    vKnots.SetValue(1, 0.0);
+    vKnots.SetValue(2, 1.0);
+    vMults.SetValue(1, 4);
+    vMults.SetValue(2, 4);
+
+    occ::handle<Geom_BSplineSurface> bspline =
+      new Geom_BSplineSurface(poles, uKnots, vKnots, uMults, vMults, 3, 3);
+    TopoDS_Shell bsShell;
+    builder.MakeShell(bsShell);
+    builder.Add(bsShell, BRepBuilderAPI_MakeFace(bspline, 1.0e-6).Face());
+    TopoDS_Solid bsSolid;
+    builder.MakeSolid(bsSolid);
+    builder.Add(bsSolid, bsShell);
+
+    GeometryDocument bsDoc;
+    bsDoc.revision = revision + 7;
+    GeometryEntity bsEntity;
+    bsEntity.id = "dense-axis-bspline";
+    bsEntity.kind = GeometryKind::Solid;
+    bsDoc.entities.push_back(bsEntity);
+    repository->replace({}, bsDoc, {}, {{"dense-axis-bspline", bsSolid}});
+    const auto bsReport = service.checkDocumentBrep(bsDoc.revision);
+    const bool foundSkipped = std::any_of(bsReport.issues.cbegin(), bsReport.issues.cend(),
+      [](const GeometryIssue& issue) {
+        return issue.code == "GEO_DEEP_CHECK_SKIPPED"
+            && issue.severity == GeometryIssueSeverity::Info
+            && issue.targetId == "dense-axis-bspline"
+            && issue.measuredValue && *issue.measuredValue == 40.0;
+      });
+    if (bsReport.status != GeometryValidationReportStatus::Completed || !foundSkipped)
+    {
+      std::cerr << "Single high-pole-axis B-Spline face must trigger GEO_DEEP_CHECK_SKIPPED\n";
       return 1;
     }
   }

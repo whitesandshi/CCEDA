@@ -2868,6 +2868,28 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <translation>分组</translation>
     </message>
     <message>
+        <source>Repair Invalid B-Rep</source>
+        <translation>修复无效 B-Rep</translation>
+    </message>
+    <message>
+        <source>... (+%1 more)</source>
+        <translation>...（另 %1 项）</translation>
+    </message>
+    <message>
+        <source>Retain Successful Solids?</source>
+        <translation>是否保留成功剖分的实体？</translation>
+    </message>
+    <message>
+        <source>Volume meshing failed for %1 Solid(s):
+%2
+
+Skip failed solid(s) and re-run meshing for the remaining %3 healthy solid(s) in independent mode?</source>
+        <translation>有 %1 个实体体网格剖分失败：
+%2
+
+是否跳过失败实体，并在独立模式下对其余 %3 个健康实体重新生成网格？</translation>
+    </message>
+    <message>
         <source>Named groups remapped: %1 group(s) retained, %2 target(s) dropped, %3 empty group(s) removed</source>
         <translation>命名分组已重映射：保留 %1 个分组，丢弃 %2 个目标，移除 %3 个空分组</translation>
     </message>

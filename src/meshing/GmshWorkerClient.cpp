@@ -739,6 +739,17 @@ private:
           }
         }
       }
+      if (payload.value("succeededGeometryIds").isArray())
+      {
+        const QJsonArray ids = payload.value("succeededGeometryIds").toArray();
+        for (const QJsonValue& item : ids)
+        {
+          if (item.isString() && !item.toString().isEmpty())
+          {
+            failure.succeededGeometryIds.append(item.toString());
+          }
+        }
+      }
       if (failure.code.isEmpty() || failure.stage.isEmpty())
       {
         fail(protocolFailure("Worker error payload is invalid"));

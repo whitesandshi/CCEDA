@@ -91,6 +91,7 @@ struct GmshWorkerFailure
   bool retryable = false;
   int exitCode = 0;
   QStringList sourceGeometryIds;
+  QStringList succeededGeometryIds;
 };
 
 class GmshWorkerClient final : public QObject

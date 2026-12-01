@@ -55,7 +55,8 @@ MeshingJobFailure makeFailure(
   QString detail,
   bool retryable = false,
   std::uint32_t attemptCount = 0,
-  QStringList sourceGeometryIds = {})
+  QStringList sourceGeometryIds = {},
+  QStringList succeededGeometryIds = {})
 {
   return {
     kind,
@@ -67,6 +68,7 @@ MeshingJobFailure makeFailure(
     retryable,
     attemptCount,
     std::move(sourceGeometryIds),
+    std::move(succeededGeometryIds),
   };
 }
 }
@@ -630,7 +632,8 @@ private:
       failure.detail,
       failure.retryable,
       active_->attemptNumber,
-      failure.sourceGeometryIds));
+      failure.sourceGeometryIds,
+      failure.succeededGeometryIds));
   }
 
   void workerCancelled(const meshing::GmshWorkerCancellation& cancellation)

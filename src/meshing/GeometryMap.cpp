@@ -515,7 +515,8 @@ GeometryMapReadResult readGeometryMap(
         || !hasOnlyKeys(exclusion, {"geometryId", "reasonCode"})
         || !validIdentity(exclusion.value("geometryId"),
           limits.maximumIdentityCharacters)
-        || (reason != "NON_SOLID_PART" && reason != "INVALID_SOLID")
+        || (reason != "NON_SOLID_PART" && reason != "INVALID_SOLID"
+            && reason != "EXCLUDED_BY_USER")
         || (mode == "independent-solids"
           && solidGeometryIds.contains(exclusion.value("geometryId").toString()))
         || !insertUnique(excludedIds, exclusion.value("geometryId").toString()))

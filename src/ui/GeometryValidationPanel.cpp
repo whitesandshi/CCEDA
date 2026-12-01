@@ -231,10 +231,13 @@ GeometryValidationPanel::GeometryValidationPanel(
   issuesTable_->setSelectionMode(QAbstractItemView::SingleSelection);
   issuesTable_->setAlternatingRowColors(true);
   issuesTable_->verticalHeader()->hide();
-  issuesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-  issuesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  issuesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+  issuesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
   issuesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-  issuesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+  issuesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+  issuesTable_->setColumnWidth(0, 190);
+  issuesTable_->setColumnWidth(1, 90);
+  issuesTable_->setColumnWidth(3, 110);
   issuesTable_->setVisible(false);
   layout->addWidget(issuesTable_);
 

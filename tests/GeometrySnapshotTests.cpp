@@ -338,6 +338,42 @@ int main(int argc, char** argv)
       expect(geometryService.currentDocument().revision == overlappingImported.document.revision,
         "multi-Solid conformal preparation preserves canonical revision");
     }
+
+    // Verify explicit Solid exclusion removes the named Solid and preserves remaining regions.
+    std::string excludedId;
+    for (const auto& entity : overlappingImported.document.entities)
+    {
+      if (entity.kind == cceda::domain::GeometryKind::Solid)
+      {
+        excludedId = entity.id;
+        break;
+      }
+    }
+    expect(!excludedId.empty(), "overlapping fixture has at least one Solid ID");
+    const auto excludedSnapshot = snapshotService.createSnapshot({
+      overlappingImported.document.revision,
+      std::filesystem::path(root.path().toStdWString()) / "excluded-independent",
+      32ULL * 1024ULL * 1024ULL,
+      cceda::domain::MeshGenerationMode::IndependentSolids,
+      {excludedId},
+    });
+    expect(excludedSnapshot.succeeded(),
+      "independent snapshot with explicit excludedSolidIds succeeds when remaining solids exist");
+    if (excludedSnapshot.snapshot)
+    {
+      expect(excludedSnapshot.snapshot->regions.size() == 1,
+        "excludedSolidIds removes exactly the excluded Solid region");
+      expect(excludedSnapshot.snapshot->regions.front().solidGeometryId != excludedId,
+        "remaining snapshot region is not the excluded Solid");
+      const bool recordedExclusion = std::any_of(
+        excludedSnapshot.snapshot->exclusions.cbegin(),
+        excludedSnapshot.snapshot->exclusions.cend(),
+        [&](const GeometrySnapshotExclusion& ex) {
+          return ex.geometryId == excludedId && ex.reasonCode == "EXCLUDED_BY_USER";
+        });
+      expect(recordedExclusion,
+        "snapshot exclusions record EXCLUDED_BY_USER for excludedSolidIds");
+    }
   }
 
   if (failures == 0)

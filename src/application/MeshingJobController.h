@@ -140,6 +140,7 @@ struct MeshingJobFailure
   bool retryable = false;
   std::uint32_t attemptCount = 0;
   QStringList sourceGeometryIds;
+  QStringList succeededGeometryIds;
 };
 
 // Orchestrates one experimental executable-backed job and commits a verified

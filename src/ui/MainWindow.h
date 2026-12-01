@@ -101,7 +101,7 @@ private:
   void updateMeshExportAction();
   void importFinished();
   void populateModel(const domain::GeometryDocument& document);
-  void startMeshing();
+  void startMeshing(std::vector<std::string> excludedSolidIds = {});
   void startMeshOptimization();
   void snapshotFinished();
   void cancelMeshing();
@@ -209,6 +209,7 @@ private:
   std::optional<std::vector<domain::MeshConstraint>> pendingMeshConstraints_;
   std::optional<std::vector<domain::MeshConstraint>> committedMeshConstraints_;
   domain::MeshTaskHistory meshTaskHistory_;
+  std::vector<std::string> pendingExcludedSolidIds_;
   QString lastMeshingStage_;
   std::shared_ptr<const application::AcceptedMeshQuality> acceptedQuality_;
   std::vector<domain::MeshElementId> meshIssueElementIds_;
