@@ -40,6 +40,7 @@ public:
 
 signals:
   void coloringRequested(cceda::domain::MeshRevision meshRevision);
+  void optimizeMeshRequested();
   void issueElementSelected(
     cceda::domain::MeshRevision meshRevision,
     cceda::domain::MeshElementId elementId);
@@ -50,14 +51,18 @@ private:
   class SummaryModel;
   class IssueModel;
   void createColoringControls(QVBoxLayout* layout);
+  void selectDefaultColoringPreset();
   void updateColoringThresholdFields();
   void updateColoringControls();
+  void updateThresholdViolationSummary();
   void updateIssueNavigation();
 
   void showIssueDetail(
     const mesh_quality::MeshQualityElementDetail* detail);
 
   QLabel* status_ = nullptr;
+  QLabel* thresholdSummary_ = nullptr;
+  QPushButton* optimizeMeshButton_ = nullptr;
   QLabel* settingsMismatch_ = nullptr;
   QCheckBox* issueOnlyDisplay_ = nullptr;
   QTableView* summaries_ = nullptr;
@@ -67,6 +72,7 @@ private:
   QTableWidget* issueDetails_ = nullptr;
   std::unique_ptr<SummaryModel> summaryModel_;
   std::unique_ptr<IssueModel> issueModel_;
+  std::shared_ptr<const application::AcceptedMeshQuality> currentQuality_;
   domain::MeshRevision meshRevision_ = 0;
   bool hasIssues_ = false;
   QComboBox* coloringPreset_ = nullptr;

@@ -35,6 +35,9 @@ public:
 
 signals:
   void solidActivated(cceda::domain::GeometryRevision revision, const std::string& targetId);
+  void validationReportUpdated(
+    cceda::domain::GeometryRevision revision,
+    const cceda::domain::GeometryValidationReport& report);
   void autoHealRequested(
     cceda::domain::GeometryRevision revision,
     const cceda::domain::GeometryValidationReport& report);

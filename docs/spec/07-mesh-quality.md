@@ -306,11 +306,18 @@ requires a new preset ID and preserves the existing profile semantics.
 - The Quality panel offers uniform display, all five Triangle3 metrics, all four
   Tetrahedron4 metrics, and the approved surface (`surface-balanced/1`,
   `surface-strict/1`) and volume (`volume-balanced/1`, `volume-strict/1`)
-  threshold presets. Custom thresholds are selected explicitly and start empty.
-  Selecting an applicable preset fills thresholds for the selected metric.
-  Editing either boundary switches back to custom thresholds. Area has no preset
-  boundary. Normal consistency and signed volume use their required boolean and
-  positive-required rules without numeric thresholds.
+  threshold presets. When a new committed mesh is displayed without a restored
+  coloring selection, the panel defaults to `volume-balanced/1`
+  (`tetrahedron.scaled-jacobian`) for volume meshes or `surface-balanced/1`
+  (`triangle.aspect-ratio`) for surface-only meshes, while keeping the neutral
+  evaluator free of hidden thresholds. The panel displays geometric validity
+  issues separately from threshold warning/critical element counts evaluated
+  against the active profile, and surfaces a quick `Optimize Mesh` action when
+  critical tetrahedra are detected. Custom thresholds are selected explicitly
+  and start empty. Selecting an applicable preset fills thresholds for the
+  selected metric. Editing either boundary switches back to custom thresholds.
+  Area has no preset boundary. Normal consistency and signed volume use their
+  required boolean and positive-required rules without numeric thresholds.
 - Apply captures the selected policy and immutable committed mesh for background
   presentation preparation. Controls are disabled during preparation. Completion
   rechecks the current geometry and mesh revisions before displaying the result.

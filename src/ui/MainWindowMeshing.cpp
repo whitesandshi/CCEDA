@@ -146,6 +146,13 @@ void MainWindow::startMeshing(std::vector<std::string> excludedSolidIds)
     }
   }
 
+  if (gate.overlapWarningCount > 0)
+  {
+    appendLog(tr("Warning: %1 solid overlap issue(s) involving %2 solid(s) detected. Proceeding in independent-Solid mode; resolve overlaps before conformal meshing.")
+      .arg(static_cast<qulonglong>(gate.overlapWarningCount))
+      .arg(static_cast<qulonglong>(gate.overlapTargetIds.size())));
+  }
+
   meshingPanel_->commitSettingsEdits();
   auto snapshotDirectory =
       std::make_unique<QTemporaryDir>(QDir(QDir::tempPath()).filePath("cceda-snapshot-XXXXXX"));

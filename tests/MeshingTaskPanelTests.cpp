@@ -474,5 +474,43 @@ int main(int argc, char* argv[])
       "Clear removes all local sizing constraints");
   }
 
+  // Pre-mesh edge healing guidance banner (non-blocking)
+  {
+    auto* guidanceBanner = panel.findChild<QWidget*>("meshingEdgeGuidanceBanner");
+    auto* guidanceLabel = panel.findChild<QLabel*>("meshingEdgeGuidanceLabel");
+    auto* autoHealBtn = panel.findChild<QPushButton*>("meshingAutoHealSafeButton");
+    expect(guidanceBanner && guidanceLabel && autoHealBtn,
+      "pre-mesh edge guidance banner controls exist");
+    if (guidanceBanner && guidanceLabel && autoHealBtn)
+    {
+      expect(guidanceBanner->isHidden(), "edge guidance banner starts hidden");
+      int autoHealRequests = 0;
+      QObject::connect(&panel, &cceda::ui::MeshingTaskPanel::autoHealSafeRequested,
+        &panel, [&] { ++autoHealRequests; });
+
+      panel.setGeometryEdgeGuidance(2, 5);
+      expect(!guidanceBanner->isHidden()
+          && guidanceLabel->text().contains("2")
+          && guidanceLabel->text().contains("5")
+          && !autoHealBtn->isHidden() && autoHealBtn->isEnabled()
+          && generate->isEnabled(),
+        "degenerated + small edges show non-blocking guidance and Auto-Heal Safe button");
+      autoHealBtn->click();
+      expect(autoHealRequests == 1,
+        "clicking Auto-Heal Safe in edge guidance emits autoHealSafeRequested");
+
+      panel.setGeometryEdgeGuidance(0, 4);
+      expect(!guidanceBanner->isHidden()
+          && guidanceLabel->text().contains("4")
+          && autoHealBtn->isHidden()
+          && generate->isEnabled(),
+        "small-edge-only guidance stays non-blocking without Auto-Heal Safe button");
+
+      panel.setGeometryEdgeGuidance(0, 0);
+      expect(guidanceBanner->isHidden(),
+        "zero edge diagnostics hides the guidance banner");
+    }
+  }
+
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -175,5 +175,51 @@ int main()
       "colliding face constraints keep finer size, larger transition, and enabled state");
   }
 
+  // Unchanged-owner prefix remapping and 1->N face split propagation
+  {
+    GeometryDocument newDoc;
+    newDoc.revision = 5;
+    GeometryEntity unchangedSolid;
+    unchangedSolid.id = "geometry/5/0:1:1:2/solid/1";
+    unchangedSolid.kind = GeometryKind::Solid;
+    GeometryEntity unchangedFace;
+    unchangedFace.id = "geometry/5/0:1:1:2/face/3";
+    unchangedFace.kind = GeometryKind::Face;
+    GeometryEntity splitA;
+    splitA.id = "geometry/5/0:1:1:3/face/1";
+    splitA.kind = GeometryKind::Face;
+    GeometryEntity splitB;
+    splitB.id = "geometry/5/0:1:1:3/face/2";
+    splitB.kind = GeometryKind::Face;
+    newDoc.entities = {unchangedSolid, unchangedFace, splitA, splitB};
+
+    IdMappingSummary mapping;
+    mapping.beforeRevision = 4;
+    mapping.afterRevision = 5;
+    mapping.unchangedOwnerIds = {"0:1:1:2"};
+    mapping.mappings = {
+      {"geometry/4/0:1:1:3/face/1", "geometry/5/0:1:1:3/face/1"},
+      {"geometry/4/0:1:1:3/face/1", "geometry/5/0:1:1:3/face/2"},
+    };
+
+    const std::vector<MeshConstraint> existing{
+      {MeshConstraintTargetKind::Solid, "geometry/4/0:1:1:2/solid/1", 0.5, 0.1, true},
+      {MeshConstraintTargetKind::Face, "geometry/4/0:1:1:2/face/3", 0.2, 0.3, true},
+      {MeshConstraintTargetKind::Face, "geometry/4/0:1:1:3/face/1", 0.15, 0.25, true},
+    };
+    const auto remapped = remapMeshConstraints(existing, mapping, newDoc);
+    expect(remapped.droppedTargetIds.empty(),
+      "unchanged-owner and 1->N split constraints must not drop any targets");
+    expect(remapped.constraints.size() == 4,
+      "1 unchanged solid + 1 unchanged face + 2 split child faces produce 4 constraints");
+    expect(remapped.constraints[0].targetGeometryId == "geometry/5/0:1:1:2/solid/1"
+      && remapped.constraints[1].targetGeometryId == "geometry/5/0:1:1:2/face/3"
+      && remapped.constraints[2].targetGeometryId == "geometry/5/0:1:1:3/face/1"
+      && remapped.constraints[3].targetGeometryId == "geometry/5/0:1:1:3/face/2"
+      && remapped.constraints[2].targetSizeMm == 0.15
+      && remapped.constraints[3].targetSizeMm == 0.15,
+      "unchanged-owner prefix rewrite and 1->N split propagation preserve settings");
+  }
+
   return failures == 0 ? 0 : 1;
 }

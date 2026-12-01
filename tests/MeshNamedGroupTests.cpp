@@ -110,6 +110,28 @@ void testHealingRemap()
     == (std::vector<std::string>{"face-10a", "face-10b", "face-keep"}));
   assert(remapped.droppedTargetIds.size() == 2);
   assert(remapped.droppedGroupNames == (std::vector<std::string>{"Vanished"}));
+
+  // Unchanged-owner prefix remapping without explicit per-entity entries
+  GeometryDocument revDoc;
+  revDoc.revision = 8;
+  revDoc.entities.push_back(GeometryEntity{"geometry/8/0:1:1:1/solid/1", "", "S1", GeometryKind::Solid});
+  revDoc.entities.push_back(GeometryEntity{"geometry/8/0:1:1:1/face/2", "", "F2", GeometryKind::Face});
+
+  IdMappingSummary unchangedMap;
+  unchangedMap.beforeRevision = 7;
+  unchangedMap.afterRevision = 8;
+  unchangedMap.unchangedOwnerIds = {"0:1:1:1"};
+
+  std::vector<MeshNamedGroup> revGroups{
+    {"Silicon", MeshNamedGroupKind::Material, {"geometry/7/0:1:1:1/solid/1"}},
+    {"BottomPad", MeshNamedGroupKind::Boundary, {"geometry/7/0:1:1:1/face/2"}},
+  };
+  const auto remappedRev = remapMeshNamedGroups(revGroups, unchangedMap, revDoc);
+  assert(remappedRev.droppedTargetIds.empty());
+  assert(remappedRev.droppedGroupNames.empty());
+  assert(remappedRev.groups.size() == 2);
+  assert(remappedRev.groups[0].targetGeometryIds == (std::vector<std::string>{"geometry/8/0:1:1:1/solid/1"}));
+  assert(remappedRev.groups[1].targetGeometryIds == (std::vector<std::string>{"geometry/8/0:1:1:1/face/2"}));
 }
 }
 

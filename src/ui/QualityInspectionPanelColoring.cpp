@@ -8,6 +8,7 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 namespace cceda::ui
@@ -114,6 +115,49 @@ void QualityInspectionPanel::createColoringControls(QVBoxLayout* layout)
       emit coloringRequested(meshRevision_);
     }
   });
+  updateColoringControls();
+}
+
+void QualityInspectionPanel::selectDefaultColoringPreset()
+{
+  const QSignalBlocker metricBlocker(coloringMetric_);
+  const QSignalBlocker presetBlocker(coloringPreset_);
+  const QSignalBlocker warningBlocker(warningBoundary_);
+  const QSignalBlocker criticalBlocker(criticalBoundary_);
+
+  if (currentQuality_ && currentQuality_->tetrahedronCount > 0)
+  {
+    const int presetIndex = coloringPreset_->findData(QStringLiteral("volume-balanced/1"));
+    const int metricIndex = coloringMetric_->findData(
+      static_cast<int>(mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian));
+    if (presetIndex >= 0 && metricIndex >= 0)
+    {
+      coloringPreset_->setCurrentIndex(presetIndex);
+      coloringMetric_->setCurrentIndex(metricIndex);
+      updateColoringThresholdFields();
+      updateColoringControls();
+      return;
+    }
+  }
+  else if (currentQuality_ && currentQuality_->triangleCount > 0)
+  {
+    const int presetIndex = coloringPreset_->findData(QStringLiteral("surface-balanced/1"));
+    const int metricIndex = coloringMetric_->findData(
+      static_cast<int>(mesh_quality::MeshQualityMetric::TriangleAspectRatio));
+    if (presetIndex >= 0 && metricIndex >= 0)
+    {
+      coloringPreset_->setCurrentIndex(presetIndex);
+      coloringMetric_->setCurrentIndex(metricIndex);
+      updateColoringThresholdFields();
+      updateColoringControls();
+      return;
+    }
+  }
+
+  coloringPreset_->setCurrentIndex(0);
+  coloringMetric_->setCurrentIndex(0);
+  warningBoundary_->clear();
+  criticalBoundary_->clear();
   updateColoringControls();
 }
 
@@ -325,6 +369,169 @@ void QualityInspectionPanel::updateColoringControls()
     ? (higher ? tr("Critical boundary must be less than warning boundary")
               : tr("Warning boundary must be less than critical boundary"))
     : QString{});
+  updateThresholdViolationSummary();
+}
+
+void QualityInspectionPanel::updateThresholdViolationSummary()
+{
+  if (thresholdSummary_ == nullptr || optimizeMeshButton_ == nullptr)
+  {
+    return;
+  }
+  if (!currentQuality_)
+  {
+    thresholdSummary_->clear();
+    thresholdSummary_->setVisible(false);
+    optimizeMeshButton_->setVisible(false);
+    optimizeMeshButton_->setEnabled(false);
+    return;
+  }
+
+  std::optional<mesh_quality::MeshQualityThresholdProfile> activeProfile;
+  QString profileLabel;
+  if (const auto request = coloringRequest(); request && !request->profile.entries.empty())
+  {
+    activeProfile = request->profile;
+    profileLabel = !coloringPreset_->currentData().toString().isEmpty()
+      ? coloringPreset_->currentText()
+      : coloringMetric_->currentText();
+  }
+  else if (currentQuality_->tetrahedronCount > 0)
+  {
+    activeProfile = mesh_quality::findApprovedThresholdProfile("volume-balanced/1");
+    profileLabel = tr("Volume balanced");
+  }
+  else if (currentQuality_->triangleCount > 0)
+  {
+    activeProfile = mesh_quality::findApprovedThresholdProfile("surface-balanced/1");
+    profileLabel = tr("Surface balanced");
+  }
+
+  if (!activeProfile || activeProfile->entries.empty())
+  {
+    thresholdSummary_->clear();
+    thresholdSummary_->setVisible(false);
+    optimizeMeshButton_->setVisible(false);
+    optimizeMeshButton_->setEnabled(false);
+    return;
+  }
+
+  if (currentQuality_->elementMetrics)
+  {
+    const auto summary = mesh_quality::summarizeProfileViolations(
+      *currentQuality_->elementMetrics, *activeProfile);
+    if (summary.criticalElementCount > 0)
+    {
+      thresholdSummary_->setStyleSheet(QStringLiteral("color: #b91c1c; font-weight: 600;"));
+      thresholdSummary_->setText(
+        tr("Quality thresholds (%1): %2 warning element(s), %3 critical element(s)")
+          .arg(profileLabel)
+          .arg(static_cast<qulonglong>(summary.warningElementCount))
+          .arg(static_cast<qulonglong>(summary.criticalElementCount)));
+    }
+    else if (summary.warningElementCount > 0)
+    {
+      thresholdSummary_->setStyleSheet(QStringLiteral("color: #b45309; font-weight: 600;"));
+      thresholdSummary_->setText(
+        tr("Quality thresholds (%1): %2 warning element(s), 0 critical")
+          .arg(profileLabel)
+          .arg(static_cast<qulonglong>(summary.warningElementCount)));
+    }
+    else
+    {
+      thresholdSummary_->setStyleSheet(QStringLiteral("color: #15803d;"));
+      thresholdSummary_->setText(
+        tr("Quality thresholds (%1): all evaluated elements within thresholds")
+          .arg(profileLabel));
+    }
+    thresholdSummary_->setAccessibleName(thresholdSummary_->text());
+    thresholdSummary_->setVisible(true);
+    const bool showOptimize = summary.criticalTetrahedronCount > 0;
+    optimizeMeshButton_->setVisible(showOptimize);
+    optimizeMeshButton_->setEnabled(showOptimize && coloringAvailable_);
+    return;
+  }
+
+  // Fallback when only summary extrema are present (no per-element metrics cached).
+  bool matchedAnySummary = false;
+  bool hasWarning = false;
+  bool hasCritical = false;
+  bool hasCriticalTet = false;
+  for (const auto& entry : activeProfile->entries)
+  {
+    const auto found = std::find_if(
+      currentQuality_->numericSummaries.cbegin(),
+      currentQuality_->numericSummaries.cend(),
+      [metric = entry.metric](const application::AcceptedMeshQualityNumericSummary& s) {
+        return s.metric == metric && s.sampleCount > 0;
+      });
+    if (found == currentQuality_->numericSummaries.cend())
+    {
+      continue;
+    }
+    const auto direction = mesh_quality::metricDirection(entry.metric);
+    const std::optional<double> worstValue =
+      direction == mesh_quality::MeshQualityDirection::HigherIsBetter
+        ? found->minimum
+        : found->maximum;
+    if (!worstValue.has_value())
+    {
+      continue;
+    }
+    matchedAnySummary = true;
+    const auto band = mesh_quality::classifyMetric(
+      entry.metric, worstValue, std::nullopt, *activeProfile);
+    if (band == mesh_quality::MeshQualityBand::Critical)
+    {
+      hasCritical = true;
+      if (entry.metric == mesh_quality::MeshQualityMetric::TetrahedronAspectRatio
+          || entry.metric == mesh_quality::MeshQualityMetric::TetrahedronMinimumDihedralAngle
+          || entry.metric == mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian)
+      {
+        hasCriticalTet = true;
+      }
+    }
+    else if (band == mesh_quality::MeshQualityBand::Warning)
+    {
+      hasWarning = true;
+    }
+  }
+
+  if (!matchedAnySummary)
+  {
+    thresholdSummary_->clear();
+    thresholdSummary_->setVisible(false);
+    optimizeMeshButton_->setVisible(false);
+    optimizeMeshButton_->setEnabled(false);
+    return;
+  }
+
+  if (hasCritical)
+  {
+    thresholdSummary_->setStyleSheet(QStringLiteral("color: #b91c1c; font-weight: 600;"));
+    thresholdSummary_->setText(
+      tr("Quality thresholds (%1): summary extrema exceed critical thresholds")
+        .arg(profileLabel));
+  }
+  else if (hasWarning)
+  {
+    thresholdSummary_->setStyleSheet(QStringLiteral("color: #b45309; font-weight: 600;"));
+    thresholdSummary_->setText(
+      tr("Quality thresholds (%1): summary extrema exceed warning thresholds")
+        .arg(profileLabel));
+  }
+  else
+  {
+    thresholdSummary_->setStyleSheet(QStringLiteral("color: #15803d;"));
+    thresholdSummary_->setText(
+      tr("Quality thresholds (%1): summary extrema within thresholds")
+        .arg(profileLabel));
+  }
+  thresholdSummary_->setAccessibleName(thresholdSummary_->text());
+  thresholdSummary_->setVisible(true);
+  const bool showOptimize = hasCriticalTet && currentQuality_->tetrahedronCount > 0;
+  optimizeMeshButton_->setVisible(showOptimize);
+  optimizeMeshButton_->setEnabled(showOptimize && coloringAvailable_);
 }
 
 void QualityInspectionPanel::showAppliedColoring(bool succeeded)

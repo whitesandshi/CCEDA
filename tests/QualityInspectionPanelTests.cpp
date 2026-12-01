@@ -4,6 +4,7 @@
 #include <QAbstractItemModel>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QHeaderView>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QLabel>
@@ -54,6 +55,9 @@ int main(int argc, char* argv[])
     "issue-only display starts disabled and clear");
   expect(!previousIssue->isEnabled() && !nextIssue->isEnabled(),
     "issue navigation starts disabled");
+  expect(issues->horizontalHeader()->sectionResizeMode(0) == QHeaderView::Interactive
+      && issues->horizontalHeader()->sectionResizeMode(1) == QHeaderView::Interactive,
+    "quality issue table uses Interactive resize mode to prevent UI freezes on large tables");
 
   auto quality = std::make_shared<cceda::application::AcceptedMeshQuality>();
   quality->meshRevision = 7;
@@ -212,9 +216,13 @@ int main(int argc, char* argv[])
   auto* critical = panel.findChild<QLineEdit*>("qualityCriticalBoundary");
   auto* apply = panel.findChild<QPushButton*>("applyQualityColors");
   auto* legend = panel.findChild<QLabel*>("qualityColorLegend");
-  expect(metric && preset && warning && critical && apply && legend,
-    "color controls exist");
-  if (!metric || !preset || !warning || !critical || !apply || !legend)
+  auto* thresholdSummary = panel.findChild<QLabel*>("qualityThresholdSummary");
+  auto* optimizeButton = panel.findChild<QPushButton*>("qualityOptimizeMeshButton");
+  expect(metric && preset && warning && critical && apply && legend
+      && thresholdSummary && optimizeButton,
+    "color controls and threshold summary exist");
+  if (!metric || !preset || !warning || !critical || !apply || !legend
+      || !thresholdSummary || !optimizeButton)
   {
     return EXIT_FAILURE;
   }
@@ -223,6 +231,55 @@ int main(int argc, char* argv[])
       && preset->findData("volume-strict/1") >= 0,
     "approved surface and volume presets are available in the quality panel");
   expect(!apply->isEnabled(), "empty quality cannot request colors");
+
+  // Default preset activation & dual-layer violation counts on a volume mesh with 0 validity issues
+  {
+    auto qualityWithMetrics = std::make_shared<cceda::application::AcceptedMeshQuality>(*cleanQuality);
+    auto cachedReport = std::make_shared<cceda::mesh_quality::MeshQualityReport>();
+    cachedReport->meshRevision = 7;
+    cachedReport->sourceGeometryRevision = 3;
+    cachedReport->tetrahedra.push_back({1, 1.0, 1.5, 45.0, 0.8});
+    cachedReport->tetrahedra.push_back({2, 1.0, 4.0, 12.0, 0.2});
+    cachedReport->tetrahedra.push_back({3, 1.0, 10.0, 3.0, 0.05});
+    qualityWithMetrics->elementMetrics = cachedReport;
+
+    panel.showQuality(qualityWithMetrics);
+    panel.setColoringAvailable(true);
+    expect(preset->currentData().toString() == "volume-balanced/1"
+        && metric->currentData().toInt()
+          == static_cast<int>(cceda::mesh_quality::MeshQualityMetric::TetrahedronScaledJacobian)
+        && warning->text() == "0.3" && critical->text() == "0.1"
+        && apply->isEnabled(),
+      "volume mesh defaults to volume-balanced/1 and tetrahedron.scaled-jacobian");
+    expect(!thresholdSummary->isHidden()
+        && thresholdSummary->text().contains("1 warning")
+        && thresholdSummary->text().contains("1 critical"),
+      "threshold summary exposes warning and critical element counts even with 0 geometric validity issues");
+    expect(!optimizeButton->isHidden() && optimizeButton->isEnabled(),
+      "critical tetrahedra surface the Optimize Mesh shortcut in the Quality panel");
+
+    int optimizeClicks = 0;
+    QObject::connect(&panel, &cceda::ui::QualityInspectionPanel::optimizeMeshRequested,
+      &panel, [&] { ++optimizeClicks; });
+    optimizeButton->click();
+    expect(optimizeClicks == 1, "Optimize Mesh shortcut emits optimizeMeshRequested");
+
+    // Surface-only mesh defaults to surface-balanced/1 + triangle.aspect-ratio
+    auto surfaceOnly = std::make_shared<cceda::application::AcceptedMeshQuality>(*cleanQuality);
+    surfaceOnly->tetrahedronCount = 0;
+    auto surfaceReport = std::make_shared<cceda::mesh_quality::MeshQualityReport>();
+    surfaceReport->triangles.push_back({1, 1.0, 1.2, 55.0, 65.0, true});
+    surfaceOnly->elementMetrics = surfaceReport;
+    panel.showQuality(surfaceOnly);
+    panel.setColoringAvailable(true);
+    expect(preset->currentData().toString() == "surface-balanced/1"
+        && metric->currentData().toInt()
+          == static_cast<int>(cceda::mesh_quality::MeshQualityMetric::TriangleAspectRatio)
+        && warning->text() == "2" && critical->text() == "4"
+        && optimizeButton->isHidden(),
+      "surface-only mesh defaults to surface-balanced/1 without Optimize Mesh shortcut");
+  }
+
   panel.showQuality(cleanQuality);
   panel.setColoringAvailable(true);
   metric->setCurrentIndex(3);

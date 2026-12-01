@@ -305,6 +305,30 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
   status_->setObjectName("qualityInspectionStatus");
   status_->setAccessibleName(status_->text());
   layout->addWidget(status_);
+
+  auto* thresholdRow = new QHBoxLayout();
+  thresholdRow->setContentsMargins(0, 0, 0, 0);
+  thresholdRow->setSpacing(8);
+  thresholdSummary_ = new QLabel(this);
+  thresholdSummary_->setObjectName("qualityThresholdSummary");
+  thresholdSummary_->setWordWrap(true);
+  thresholdSummary_->setVisible(false);
+  optimizeMeshButton_ = new QPushButton(tr("Optimize Mesh"), this);
+  optimizeMeshButton_->setObjectName("qualityOptimizeMeshButton");
+  optimizeMeshButton_->setAccessibleName(tr("Optimize mesh to improve critical tetrahedral quality"));
+  optimizeMeshButton_->setToolTip(
+    tr("Run tetrahedral mesh optimization to improve elements below critical quality thresholds"));
+  optimizeMeshButton_->setVisible(false);
+  connect(optimizeMeshButton_, &QPushButton::clicked, this, [this] {
+    if (meshRevision_ > 0 && coloringAvailable_)
+    {
+      emit optimizeMeshRequested();
+    }
+  });
+  thresholdRow->addWidget(thresholdSummary_, 1);
+  thresholdRow->addWidget(optimizeMeshButton_, 0, Qt::AlignRight);
+  layout->addLayout(thresholdRow);
+
   settingsMismatch_ = new QLabel(
     tr("Meshing settings changed since this quality report was computed."), this);
   settingsMismatch_->setObjectName("qualitySettingsMismatch");
@@ -353,9 +377,11 @@ QualityInspectionPanel::QualityInspectionPanel(QWidget* parent)
   issues_->setAccessibleName(tr("Mesh quality element issues"));
   issues_->setModel(issueModel_.get());
   configureTable(*issues_);
-  issues_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-  issues_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  issues_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+  issues_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
   issues_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+  issues_->setColumnWidth(0, 90);
+  issues_->setColumnWidth(1, 110);
   issueDetails_ = new QTableWidget(0, 2, splitter);
   issueDetails_->setObjectName("qualityIssueDetailsTable");
   issueDetails_->setAccessibleName(tr("Selected mesh quality issue properties"));
@@ -413,12 +439,12 @@ void QualityInspectionPanel::showQuality(
     clearQuality();
     return;
   }
+  currentQuality_ = quality;
   summaryModel_->setQuality(quality);
   issueModel_->setQuality(quality);
   meshRevision_ = quality->meshRevision;
   setSettingsMismatch(false);
-  coloringPreset_->setCurrentIndex(0);
-  coloringMetric_->setCurrentIndex(0);
+  selectDefaultColoringPreset();
   setColoringAvailable(false);
   coloringLegend_->clear();
   hasIssues_ = !quality->issues.empty();
@@ -426,17 +452,19 @@ void QualityInspectionPanel::showQuality(
   showIssueDetail(nullptr);
   issues_->setVisible(!quality->issues.empty());
   status_->setText(tr(
-    "Accepted mesh %1 | Geometry %2 | %3 triangles | %4 tetrahedra | %5 issues")
+    "Accepted mesh %1 | Geometry %2 | %3 triangles | %4 tetrahedra | %5 validity issue(s)")
       .arg(quality->meshRevision)
       .arg(quality->sourceGeometryRevision)
       .arg(static_cast<qulonglong>(quality->triangleCount))
       .arg(static_cast<qulonglong>(quality->tetrahedronCount))
       .arg(static_cast<qulonglong>(quality->issues.size())));
   status_->setAccessibleName(status_->text());
+  updateThresholdViolationSummary();
 }
 
 void QualityInspectionPanel::clearQuality()
 {
+  currentQuality_.reset();
   summaryModel_->setQuality({});
   issueModel_->setQuality({});
   meshRevision_ = 0;
@@ -451,6 +479,7 @@ void QualityInspectionPanel::clearQuality()
   issues_->setVisible(true);
   status_->setText(tr("No committed mesh quality result"));
   status_->setAccessibleName(status_->text());
+  updateThresholdViolationSummary();
 }
 
 void QualityInspectionPanel::setIssueOnlyDisplayAvailable(bool available)

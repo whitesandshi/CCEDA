@@ -93,6 +93,22 @@ struct MeshQualityColor
   std::uint8_t blue = 0;
 };
 
+struct MeshQualityBandCounts
+{
+  std::uint64_t goodCount = 0;
+  std::uint64_t warningCount = 0;
+  std::uint64_t criticalCount = 0;
+  std::uint64_t unavailableCount = 0;
+};
+
+struct MeshQualityProfileViolationSummary
+{
+  std::string profileId;
+  std::uint64_t warningElementCount = 0;
+  std::uint64_t criticalElementCount = 0;
+  std::uint64_t criticalTetrahedronCount = 0;
+};
+
 [[nodiscard]] bool validateThresholdProfile(
   const MeshQualityThresholdProfile& profile) noexcept;
 
@@ -114,6 +130,18 @@ findApprovedThresholdProfile(std::string_view id);
   MeshQualityMetric metric,
   const std::optional<double>& numericValue,
   const std::optional<bool>& booleanValue,
+  const MeshQualityThresholdProfile& profile) noexcept;
+
+[[nodiscard]] MeshQualityBandCounts countMetricBands(
+  const MeshQualityReport& report,
+  MeshQualityMetric metric,
+  const MeshQualityThresholdProfile& profile) noexcept;
+
+// Evaluates all entries in a validated threshold profile over cached
+// per-element metrics. Each element is counted at most once at its worst
+// band across the profile's applicable metrics (Critical > Warning).
+[[nodiscard]] MeshQualityProfileViolationSummary summarizeProfileViolations(
+  const MeshQualityReport& report,
   const MeshQualityThresholdProfile& profile) noexcept;
 
 [[nodiscard]] MeshQualityColor colorForBand(MeshQualityBand band) noexcept;

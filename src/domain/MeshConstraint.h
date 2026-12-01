@@ -183,13 +183,27 @@ struct MeshConstraintRemapResult
     }
   }
 
-  std::unordered_map<std::string, std::string> oldToNew;
+  std::unordered_map<std::string, std::vector<std::string>> oldToNew;
   oldToNew.reserve(mapping.mappings.size());
   for (const auto& entry : mapping.mappings)
   {
     if (!entry.oldId.empty() && !entry.newId.empty())
     {
-      oldToNew[entry.oldId] = entry.newId;
+      auto& targets = oldToNew[entry.oldId];
+      if (std::find(targets.begin(), targets.end(), entry.newId) == targets.end())
+      {
+        targets.push_back(entry.newId);
+      }
+    }
+  }
+
+  std::unordered_set<std::string_view> unchangedOwners;
+  unchangedOwners.reserve(mapping.unchangedOwnerIds.size());
+  for (const auto& ownerId : mapping.unchangedOwnerIds)
+  {
+    if (!ownerId.empty())
+    {
+      unchangedOwners.insert(ownerId);
     }
   }
 
@@ -200,51 +214,75 @@ struct MeshConstraintRemapResult
     {
       continue;
     }
-    std::string mappedId;
+
+    std::vector<std::string> candidateIds;
     if (const auto mapped = oldToNew.find(constraint.targetGeometryId);
         mapped != oldToNew.end())
     {
-      mappedId = mapped->second;
+      candidateIds = mapped->second;
     }
     else
     {
-      mappedId = constraint.targetGeometryId;
+      const std::string_view ownerId = extractTopologyOwnerId(constraint.targetGeometryId);
+      if (!ownerId.empty() && newDocument.revision > 0
+          && unchangedOwners.count(ownerId) > 0)
+      {
+        std::string rewritten = rewriteTopologyIdRevision(
+          constraint.targetGeometryId, newDocument.revision);
+        if (!rewritten.empty())
+        {
+          candidateIds.push_back(std::move(rewritten));
+        }
+      }
+      if (candidateIds.empty())
+      {
+        candidateIds.push_back(constraint.targetGeometryId);
+      }
     }
 
-    const auto kindIt = entityKinds.find(mappedId);
-    if (kindIt == entityKinds.end()
-      || !meshConstraintMatchesEntityKind(constraint.targetKind, kindIt->second))
+    bool mappedAny = false;
+    for (const std::string& mappedId : candidateIds)
+    {
+      const auto kindIt = entityKinds.find(mappedId);
+      if (kindIt == entityKinds.end()
+        || !meshConstraintMatchesEntityKind(constraint.targetKind, kindIt->second))
+      {
+        continue;
+      }
+
+      mappedAny = true;
+      MeshConstraint updated = constraint;
+      updated.targetGeometryId = mappedId;
+      std::string key;
+      key.reserve(mappedId.size() + 2);
+      key.push_back(
+        updated.targetKind == MeshConstraintTargetKind::Solid ? 'S' : 'F');
+      key.push_back(':');
+      key.append(mappedId);
+      if (const auto existingIt = retainedIndexByKey.find(key);
+          existingIt != retainedIndexByKey.end())
+      {
+        auto& retained = result.constraints[existingIt->second];
+        retained.enabled = retained.enabled || updated.enabled;
+        if (updated.targetSizeMm < retained.targetSizeMm)
+        {
+          retained.targetSizeMm = updated.targetSizeMm;
+        }
+        if (updated.transitionDistanceMm > retained.transitionDistanceMm)
+        {
+          retained.transitionDistanceMm = updated.transitionDistanceMm;
+        }
+      }
+      else
+      {
+        retainedIndexByKey.emplace(std::move(key), result.constraints.size());
+        result.constraints.push_back(std::move(updated));
+      }
+    }
+
+    if (!mappedAny)
     {
       result.droppedTargetIds.push_back(constraint.targetGeometryId);
-      continue;
-    }
-
-    MeshConstraint updated = constraint;
-    updated.targetGeometryId = mappedId;
-    std::string key;
-    key.reserve(mappedId.size() + 2);
-    key.push_back(
-      updated.targetKind == MeshConstraintTargetKind::Solid ? 'S' : 'F');
-    key.push_back(':');
-    key.append(mappedId);
-    if (const auto existingIt = retainedIndexByKey.find(key);
-        existingIt != retainedIndexByKey.end())
-    {
-      auto& retained = result.constraints[existingIt->second];
-      retained.enabled = retained.enabled || updated.enabled;
-      if (updated.targetSizeMm < retained.targetSizeMm)
-      {
-        retained.targetSizeMm = updated.targetSizeMm;
-      }
-      if (updated.transitionDistanceMm > retained.transitionDistanceMm)
-      {
-        retained.transitionDistanceMm = updated.transitionDistanceMm;
-      }
-    }
-    else
-    {
-      retainedIndexByKey.emplace(std::move(key), result.constraints.size());
-      result.constraints.push_back(std::move(updated));
     }
   }
 

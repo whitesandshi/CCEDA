@@ -435,6 +435,7 @@ void GeometryValidationPanel::checkFinished()
     return;
   }
   latestReport_ = report;
+  emit validationReportUpdated(revision_, latestReport_);
   if (report.solidChecks.empty() && report.issues.empty())
   {
     status_->setText(tr("No indexed Solids in revision %1").arg(revision_));

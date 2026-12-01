@@ -131,7 +131,7 @@ Codes are stable and separate from localization. An unavailable or unreliable ch
 - `Warning`: user may continue after seeing a summary.
 - `Info`: understanding only.
 
-In independent mode, one blocked Solid does not automatically block other valid Solids, but skipping it requires explicit confirmation. In conformal mode, any blocking error in a participating region blocks the job.
+In independent mode, one blocked Solid does not automatically block other valid Solids, but skipping it requires explicit confirmation. Inter-solid overlap (`GEO_SOLID_OVERLAP`) is treated as a non-blocking warning in independent mode (logged without blocking otherwise valid Solids), while remaining blocking in conformal mode. In conformal mode, any blocking error in a participating region blocks the job.
 
 ### 7.4 Initial Solid B-Rep Check
 
@@ -191,17 +191,17 @@ Contains target revision, issue IDs, ordered actions/parameters, classification 
 
 1. Verify the plan revision is current.
 2. Create an undo snapshot.
-3. Apply actions to a temporary document/shape.
+3. Apply actions to copies of only the affected Part shapes; unmodified Parts retain their original `TopoDS_TShape` graphs and are recorded in `IdMappingSummary::unchangedOwnerIds` so subshape IDs, local sizing constraints, and named groups remap across revision changes without allocating per-entity mappings for untouched Parts.
 4. Rebuild the index and rerun relevant checks.
-5. Produce old-to-new ID mapping and unmapped objects.
-6. Roll back if validity worsens, required metadata is lost, or consistency fails.
+5. Produce old-to-new ID mapping (including `1->N` split propagation via composed `BRepTools_History`) and unmapped objects.
+6. Roll back if validity worsens, required metadata is lost, or consistency fails (atomically restoring modified XCAF definition labels).
 7. Atomically commit, increment geometry revision, and mark the mesh stale.
 
 ## 9. Undo and Redo
 
 - Only committed geometry healing enters the stack.
 - Each commit has one `HealingOperationId`.
-- Undo/redo restores a snapshot, rebuilds the index, reruns validation, and creates the new current revision.
+- Undo/redo restores a snapshot, rebuilds the index, reruns validation, creates the new current revision, and emits a direction-accurate transition `IdMappingSummary` (`currentRevision -> nextRevision`) preserving unmodified Parts' IDs, constraints, and named groups.
 - A new repair after undo truncates the redo branch and unreachable snapshots.
 - Units, views, mesh jobs, and export do not enter the healing undo stack.
 - Project open restores available history and the current undo position.

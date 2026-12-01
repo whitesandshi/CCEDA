@@ -39,6 +39,7 @@ public:
   void setMeshReady(bool ready);
   void setExportBlocked(bool blocked);
   void setSettingsMismatch(bool mismatched);
+  void setGeometryEdgeGuidance(std::size_t degeneratedEdgeCount, std::size_t smallEdgeCount);
   void setTaskHistory(const domain::MeshTaskHistory& history);
   void setSelectedGeometryTarget(
     std::optional<domain::MeshConstraintTargetKind> kind,
@@ -76,6 +77,7 @@ signals:
   void optimizeRequested();
   void cancelRequested();
   void settingsChanged();
+  void autoHealSafeRequested();
   void constraintTargetActivated(const QString& geometryId);
 
 private:
@@ -120,6 +122,9 @@ private:
   QPushButton* cancelButton_ = nullptr;
   QProgressBar* progress_ = nullptr;
   QLabel* status_ = nullptr;
+  QWidget* edgeGuidanceBanner_ = nullptr;
+  QLabel* edgeGuidanceLabel_ = nullptr;
+  QPushButton* autoHealSafeButton_ = nullptr;
   QLabel* settingsMismatch_ = nullptr;
   QLabel* summary_ = nullptr;
   QToolButton* taskHistoryToggle_ = nullptr;

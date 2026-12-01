@@ -373,7 +373,7 @@ std::optional<QByteArray> encodeHealingHistoryJson(const domain::HealingHistory&
     {
       return std::nullopt;
     }
-    ops.append(QJsonObject{
+    QJsonObject opObj{
       {"operationId", opId},
       {"actionKind", actionKindString(op.actionKind)},
       {"classification", classificationString(op.classification)},
@@ -386,7 +386,12 @@ std::optional<QByteArray> encodeHealingHistoryJson(const domain::HealingHistory&
       {"confirmed", op.confirmed},
       {"succeeded", op.succeeded},
       {"resultSummary", QString::fromStdString(op.resultSummary)},
-    });
+    };
+    if (!op.mappingSummary.unchangedOwnerIds.empty())
+    {
+      opObj.insert("unchangedOwnerIds", toJsonStringArray(op.mappingSummary.unchangedOwnerIds));
+    }
+    ops.append(std::move(opObj));
   }
   const QByteArray bytes = QJsonDocument(QJsonObject{
     {"schema", "cceda.healing-history/0.1"},
@@ -441,6 +446,8 @@ bool decodeHealingHistoryJson(const QByteArray& bytes, domain::HealingHistory& o
     op.classification = *classification;
     op.beforeRevision = *beforeRev;
     op.afterRevision = *afterRev;
+    op.mappingSummary.beforeRevision = *beforeRev;
+    op.mappingSummary.afterRevision = *afterRev;
     op.mappingSummary.mappedCount = static_cast<std::size_t>(mappedCount);
     op.confirmed = obj.value("confirmed").toBool();
     op.succeeded = obj.value("succeeded").toBool();
@@ -448,6 +455,11 @@ bool decodeHealingHistoryJson(const QByteArray& bytes, domain::HealingHistory& o
     if (!parseStringArray(obj.value("targetIds"), op.targetIds)
       || !parseStringArray(obj.value("addressedIssueIds"), op.addressedIssueIds)
       || !parseStringArray(obj.value("unmappedOldIds"), op.mappingSummary.unmappedOldIds))
+    {
+      return false;
+    }
+    if (obj.contains("unchangedOwnerIds")
+      && !parseStringArray(obj.value("unchangedOwnerIds"), op.mappingSummary.unchangedOwnerIds))
     {
       return false;
     }

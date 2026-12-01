@@ -122,7 +122,8 @@ int main()
       "conformal mode blocks when any participating solid has an error");
   }
 
-  // Multi-target Error issue (e.g. GEO_SOLID_OVERLAP) blocks conformal mode
+  // Multi-target Error issue (e.g. GEO_SOLID_OVERLAP) blocks conformal mode,
+  // but is downgraded to a non-blocking warning in independent-Solid mode.
   {
     const auto doc = makeDocument(2, 0);
     GeometryValidationReport report;
@@ -135,11 +136,48 @@ int main()
     overlap.targetIds = {"solid-valid-1", "solid-valid-2"};
     report.issues.push_back(overlap);
 
+    const auto ind = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::IndependentSolids);
+    expect(ind.status == MeshingGateStatus::Allowed
+        && ind.blockedTargetIds.empty()
+        && ind.warningCount == 1
+        && ind.overlapWarningCount == 1
+        && ind.overlapTargetIds.size() == 2,
+      "solid overlap is allowed with warning in independent-Solid mode");
+
     const auto conf = evaluateMeshingValidationGate(
       doc, report, MeshGenerationMode::ConformalMultiRegion);
     expect(conf.status == MeshingGateStatus::BlockedConformalError
-        && conf.blockedTargetIds.size() == 2,
+        && conf.blockedTargetIds.size() == 2
+        && conf.overlapWarningCount == 0
+        && conf.overlapTargetIds.empty(),
       "solid overlap error blocks conformal mode and lists both solids");
+  }
+
+  // Mixed overlap + invalid solid in independent mode only blocks the invalid solid.
+  {
+    const auto doc = makeDocument(2, 1);
+    GeometryValidationReport report;
+    report.revision = 3;
+    report.status = GeometryValidationReportStatus::Completed;
+    report.solidChecks.push_back({3, "solid-valid-1", SolidBrepCheckStatus::Valid, std::nullopt});
+    report.solidChecks.push_back({3, "solid-valid-2", SolidBrepCheckStatus::Valid, std::nullopt});
+    report.solidChecks.push_back({3, "solid-bad-1", SolidBrepCheckStatus::Invalid, std::nullopt});
+    GeometryIssue overlap;
+    overlap.code = "GEO_SOLID_OVERLAP";
+    overlap.severity = GeometryIssueSeverity::Error;
+    overlap.targetId = "solid-valid-1";
+    overlap.targetIds = {"solid-valid-1", "solid-valid-2"};
+    report.issues.push_back(overlap);
+
+    const auto ind = evaluateMeshingValidationGate(
+      doc, report, MeshGenerationMode::IndependentSolids);
+    expect(ind.status == MeshingGateStatus::ConfirmSkipBlockedSolids
+        && ind.blockedTargetIds.size() == 1
+        && ind.blockedTargetIds.front() == "solid-bad-1"
+        && ind.overlapWarningCount == 1
+        && ind.overlapTargetIds.size() == 2,
+      "mixed overlap and invalid solid in independent mode only prompts to skip the invalid solid");
   }
 
   // Stale report revision is ignored

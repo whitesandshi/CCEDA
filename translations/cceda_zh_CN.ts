@@ -2500,6 +2500,26 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
         <source>Maximum local sizing constraint limit reached</source>
         <translation>已达到局部尺寸约束数量上限</translation>
     </message>
+    <message>
+        <source>Auto-Heal Safe</source>
+        <translation>自动安全修复</translation>
+    </message>
+    <message>
+        <source>Run safe automatic geometry healing before meshing</source>
+        <translation>在网格剖分前执行安全自动几何修复</translation>
+    </message>
+    <message>
+        <source>Geometry diagnostics found %1 degenerated edge(s) and %2 small edge(s), which may create low-quality elements. Consider running Auto-Heal Safe or adjusting minimum mesh size.</source>
+        <translation>几何诊断发现 %1 条退化边和 %2 条微小边，可能导致低质量单元。建议先运行“自动安全修复”或调整最小网格尺寸。</translation>
+    </message>
+    <message>
+        <source>Geometry diagnostics found %1 degenerated edge(s). Consider running Auto-Heal Safe before meshing.</source>
+        <translation>几何诊断发现 %1 条退化边，建议在网格剖分前先运行“自动安全修复”。</translation>
+    </message>
+    <message>
+        <source>Geometry diagnostics found %1 small edge(s), which may produce high-aspect-ratio elements. Consider adjusting minimum mesh size or repairing small features in the Issues panel.</source>
+        <translation>几何诊断发现 %1 条微小边，可能产生高长宽比单元。建议调整最小网格尺寸或在“问题”面板中修复微小特征。</translation>
+    </message>
 </context>
 <context>
     <name>cceda::ui::OccViewportWidget</name>
@@ -2626,8 +2646,44 @@ Skip blocked solids and mesh the remaining %3 valid solid(s) in independent mode
     </message>
     <message>
         <location filename="../src/ui/QualityInspectionPanel.cpp" line="420"/>
-        <source>Accepted mesh %1 | Geometry %2 | %3 triangles | %4 tetrahedra | %5 issues</source>
-        <translation>已验收网格 %1 | 几何 %2 | %3 三角形 | %4 四面体 | %5 个问题</translation>
+        <source>Accepted mesh %1 | Geometry %2 | %3 triangles | %4 tetrahedra | %5 validity issue(s)</source>
+        <translation>已验收网格 %1 | 几何 %2 | %3 三角形 | %4 四面体 | %5 个合法性问题</translation>
+    </message>
+    <message>
+        <source>Optimize Mesh</source>
+        <translation>优化网格</translation>
+    </message>
+    <message>
+        <source>Optimize mesh to improve critical tetrahedral quality</source>
+        <translation>优化网格以改善处于严重阈值的四面体质量</translation>
+    </message>
+    <message>
+        <source>Run tetrahedral mesh optimization to improve elements below critical quality thresholds</source>
+        <translation>运行四面体网格优化，改善低于严重质量阈值的单元</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): %2 warning element(s), %3 critical element(s)</source>
+        <translation>质量阈值（%1）：%2 个警告单元，%3 个严重单元</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): %2 warning element(s), 0 critical</source>
+        <translation>质量阈值（%1）：%2 个警告单元，0 个严重单元</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): all evaluated elements within thresholds</source>
+        <translation>质量阈值（%1）：所有已评估单元均在阈值范围内</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): summary extrema exceed critical thresholds</source>
+        <translation>质量阈值（%1）：摘要极值超出严重阈值</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): summary extrema exceed warning thresholds</source>
+        <translation>质量阈值（%1）：摘要极值超出警告阈值</translation>
+    </message>
+    <message>
+        <source>Quality thresholds (%1): summary extrema within thresholds</source>
+        <translation>质量阈值（%1）：摘要极值处于阈值范围内</translation>
     </message>
     <message>
         <location filename="../src/ui/QualityInspectionPanel.cpp" line="309"/>
@@ -2892,6 +2948,10 @@ Skip failed solid(s) and re-run meshing for the remaining %3 healthy solid(s) in
     <message>
         <source>Named groups remapped: %1 group(s) retained, %2 target(s) dropped, %3 empty group(s) removed</source>
         <translation>命名分组已重映射：保留 %1 个分组，丢弃 %2 个目标，移除 %3 个空分组</translation>
+    </message>
+    <message>
+        <source>Warning: %1 solid overlap issue(s) involving %2 solid(s) detected. Proceeding in independent-Solid mode; resolve overlaps before conformal meshing.</source>
+        <translation>警告：检测到 %1 处实体重叠问题（涉及 %2 个实体）。独立实体模式将继续划分网格；若需共节点网格请先消除重叠。</translation>
     </message>
 </context>
 <context>

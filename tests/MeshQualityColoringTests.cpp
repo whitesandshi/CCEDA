@@ -146,6 +146,38 @@ void approvedPresetsAreStableAndValidated()
   expect(!findApprovedThresholdProfile("unknown").has_value(),
     "unknown approved profile IDs should fail closed");
 }
+
+void summarizesBandCountsAndProfileViolations()
+{
+  using namespace cceda::mesh_quality;
+  const auto volumeBalanced = findApprovedThresholdProfile("volume-balanced/1");
+  expect(volumeBalanced.has_value(), "volume-balanced/1 must exist for violation summary");
+  if (!volumeBalanced)
+  {
+    return;
+  }
+
+  MeshQualityReport report;
+  // Good tetrahedron
+  report.tetrahedra.push_back({1, 1.0, 1.5, 45.0, 0.8});
+  // Warning tetrahedron (scaled Jacobian 0.2 in [0.1, 0.3), aspect ratio good)
+  report.tetrahedra.push_back({2, 1.0, 2.0, 20.0, 0.2});
+  // Critical tetrahedron (violates both aspect ratio critical and scaled Jacobian warning -> counted once as critical)
+  report.tetrahedra.push_back({3, 1.0, 12.0, 10.0, 0.2});
+
+  const auto bands = countMetricBands(
+    report, MeshQualityMetric::TetrahedronScaledJacobian, *volumeBalanced);
+  expect(bands.goodCount == 1 && bands.warningCount == 2
+      && bands.criticalCount == 0 && bands.unavailableCount == 0,
+    "countMetricBands counts good/warning/critical elements for scaled Jacobian");
+
+  const auto violations = summarizeProfileViolations(report, *volumeBalanced);
+  expect(violations.profileId == "volume-balanced/1"
+      && violations.warningElementCount == 1
+      && violations.criticalElementCount == 1
+      && violations.criticalTetrahedronCount == 1,
+    "summarizeProfileViolations counts each element once at its worst band");
+}
 }
 
 int main()
@@ -154,6 +186,7 @@ int main()
   failsClosedForInvalidOrMissingPolicy();
   colorsAreStable();
   approvedPresetsAreStableAndValidated();
+  summarizesBandCountsAndProfileViolations();
   if (failures == 0)
   {
     std::cout << "All mesh quality coloring tests passed.\n";

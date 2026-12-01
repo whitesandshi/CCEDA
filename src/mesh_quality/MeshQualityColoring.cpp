@@ -201,6 +201,199 @@ MeshQualityBand classifyMetric(
   return MeshQualityBand::Critical;
 }
 
+namespace
+{
+bool isTriangleMetric(MeshQualityMetric metric) noexcept
+{
+  switch (metric)
+  {
+    case MeshQualityMetric::TriangleArea:
+    case MeshQualityMetric::TriangleAspectRatio:
+    case MeshQualityMetric::TriangleMinimumAngle:
+    case MeshQualityMetric::TriangleMaximumAngle:
+    case MeshQualityMetric::TriangleNormalConsistent:
+      return true;
+    default:
+      return false;
+  }
+}
+
+MeshQualityBand classifyTriangleEntry(
+  const TriangleQuality& tri,
+  MeshQualityMetric metric,
+  const MeshQualityThresholdProfile& profile) noexcept
+{
+  switch (metric)
+  {
+    case MeshQualityMetric::TriangleArea:
+      return classifyMetric(metric, tri.areaSquareMillimeters, std::nullopt, profile);
+    case MeshQualityMetric::TriangleAspectRatio:
+      return classifyMetric(metric, tri.aspectRatio, std::nullopt, profile);
+    case MeshQualityMetric::TriangleMinimumAngle:
+      return classifyMetric(metric, tri.minimumAngleDegrees, std::nullopt, profile);
+    case MeshQualityMetric::TriangleMaximumAngle:
+      return classifyMetric(metric, tri.maximumAngleDegrees, std::nullopt, profile);
+    case MeshQualityMetric::TriangleNormalConsistent:
+      return classifyMetric(metric, std::nullopt, tri.normalConsistent, profile);
+    default:
+      return MeshQualityBand::Unavailable;
+  }
+}
+
+MeshQualityBand classifyTetrahedronEntry(
+  const TetrahedronQuality& tet,
+  MeshQualityMetric metric,
+  const MeshQualityThresholdProfile& profile) noexcept
+{
+  switch (metric)
+  {
+    case MeshQualityMetric::TetrahedronSignedVolume:
+      return classifyMetric(metric, tet.signedVolumeCubicMillimeters, std::nullopt, profile);
+    case MeshQualityMetric::TetrahedronAspectRatio:
+      return classifyMetric(metric, tet.aspectRatio, std::nullopt, profile);
+    case MeshQualityMetric::TetrahedronMinimumDihedralAngle:
+      return classifyMetric(metric, tet.minimumDihedralAngleDegrees, std::nullopt, profile);
+    case MeshQualityMetric::TetrahedronScaledJacobian:
+      return classifyMetric(metric, tet.scaledJacobian, std::nullopt, profile);
+    default:
+      return MeshQualityBand::Unavailable;
+  }
+}
+
+void incrementBandCount(MeshQualityBandCounts& counts, MeshQualityBand band) noexcept
+{
+  switch (band)
+  {
+    case MeshQualityBand::Good: ++counts.goodCount; break;
+    case MeshQualityBand::Warning: ++counts.warningCount; break;
+    case MeshQualityBand::Critical: ++counts.criticalCount; break;
+    case MeshQualityBand::Unavailable: ++counts.unavailableCount; break;
+  }
+}
+}
+
+MeshQualityBandCounts countMetricBands(
+  const MeshQualityReport& report,
+  MeshQualityMetric metric,
+  const MeshQualityThresholdProfile& profile) noexcept
+{
+  MeshQualityBandCounts counts;
+  if (stableMetricId(metric).empty())
+  {
+    return counts;
+  }
+  if (isTriangleMetric(metric))
+  {
+    for (const TriangleQuality& tri : report.triangles)
+    {
+      incrementBandCount(counts, classifyTriangleEntry(tri, metric, profile));
+    }
+    return counts;
+  }
+  for (const TetrahedronQuality& tet : report.tetrahedra)
+  {
+    incrementBandCount(counts, classifyTetrahedronEntry(tet, metric, profile));
+  }
+  return counts;
+}
+
+MeshQualityProfileViolationSummary summarizeProfileViolations(
+  const MeshQualityReport& report,
+  const MeshQualityThresholdProfile& profile) noexcept
+{
+  MeshQualityProfileViolationSummary summary;
+  summary.profileId = profile.id;
+  if (!validateThresholdProfile(profile))
+  {
+    return summary;
+  }
+
+  bool hasTriEntries = false;
+  bool hasTetEntries = false;
+  for (const MeshQualityThresholdEntry& entry : profile.entries)
+  {
+    if (isTriangleMetric(entry.metric))
+    {
+      hasTriEntries = true;
+    }
+    else
+    {
+      hasTetEntries = true;
+    }
+  }
+
+  if (hasTriEntries)
+  {
+    for (const TriangleQuality& tri : report.triangles)
+    {
+      bool hasWarning = false;
+      bool hasCritical = false;
+      for (const MeshQualityThresholdEntry& entry : profile.entries)
+      {
+        if (!isTriangleMetric(entry.metric))
+        {
+          continue;
+        }
+        const MeshQualityBand band = classifyTriangleEntry(tri, entry.metric, profile);
+        if (band == MeshQualityBand::Critical)
+        {
+          hasCritical = true;
+          break;
+        }
+        if (band == MeshQualityBand::Warning)
+        {
+          hasWarning = true;
+        }
+      }
+      if (hasCritical)
+      {
+        ++summary.criticalElementCount;
+      }
+      else if (hasWarning)
+      {
+        ++summary.warningElementCount;
+      }
+    }
+  }
+
+  if (hasTetEntries)
+  {
+    for (const TetrahedronQuality& tet : report.tetrahedra)
+    {
+      bool hasWarning = false;
+      bool hasCritical = false;
+      for (const MeshQualityThresholdEntry& entry : profile.entries)
+      {
+        if (isTriangleMetric(entry.metric))
+        {
+          continue;
+        }
+        const MeshQualityBand band = classifyTetrahedronEntry(tet, entry.metric, profile);
+        if (band == MeshQualityBand::Critical)
+        {
+          hasCritical = true;
+          break;
+        }
+        if (band == MeshQualityBand::Warning)
+        {
+          hasWarning = true;
+        }
+      }
+      if (hasCritical)
+      {
+        ++summary.criticalElementCount;
+        ++summary.criticalTetrahedronCount;
+      }
+      else if (hasWarning)
+      {
+        ++summary.warningElementCount;
+      }
+    }
+  }
+
+  return summary;
+}
+
 MeshQualityColor colorForBand(MeshQualityBand band) noexcept
 {
   switch (band)

@@ -27,6 +27,8 @@ struct MeshingGateDecision
   MeshingGateStatus status = MeshingGateStatus::BlockedNoMeshableSolids;
   std::vector<std::string> blockedTargetIds;
   std::size_t warningCount = 0;
+  std::size_t overlapWarningCount = 0;
+  std::vector<std::string> overlapTargetIds;
   std::size_t validMeshableSolidCount = 0;
 };
 
@@ -38,12 +40,19 @@ struct MeshingGateDecision
   MeshingGateDecision decision;
   std::unordered_set<std::string> meshableSolidIds;
   std::unordered_set<std::string> blockedSet;
+  std::unordered_set<std::string> overlapTargetSet;
   std::unordered_map<std::string, const GeometryEntity*> entityById;
   entityById.reserve(document.entities.size());
   const auto addBlocked = [&](const std::string& id) {
     if (!id.empty() && blockedSet.insert(id).second)
     {
       decision.blockedTargetIds.push_back(id);
+    }
+  };
+  const auto addOverlapTarget = [&](const std::string& id) {
+    if (!id.empty() && overlapTargetSet.insert(id).second)
+    {
+      decision.overlapTargetIds.push_back(id);
     }
   };
 
@@ -133,6 +142,24 @@ struct MeshingGateDecision
       }
       else if (issue.severity == GeometryIssueSeverity::Error)
       {
+        if (mode == MeshGenerationMode::IndependentSolids
+            && issue.code == "GEO_SOLID_OVERLAP")
+        {
+          ++decision.warningCount;
+          ++decision.overlapWarningCount;
+          if (!issue.targetIds.empty())
+          {
+            for (const std::string& id : issue.targetIds)
+            {
+              addOverlapTarget(resolveParticipatingSolidId(id));
+            }
+          }
+          else
+          {
+            addOverlapTarget(resolveParticipatingSolidId(issue.targetId));
+          }
+          continue;
+        }
         if (!issue.targetIds.empty())
         {
           for (const std::string& id : issue.targetIds)

@@ -45,3 +45,13 @@ commits; do not work around that restriction without authorization.
 
 The generated solution is build-vs2022/CCEDA.sln. Both `Release | x64` and `RelWithDebInfo | x64` are supported (both link `/MD` Release CRT against the installed Release OCCT/Qt libraries); `Debug | x64` (`/MDd`) is not supported.
 
+## Industry Benchmarking & Deep Research
+
+- **Tiered Trigger**: Trigger `deep-research` before design/planning for new product features, UX/gating/validation paradigms, non-trivial algorithm selection, or P0 architectural/performance refactors. Skip for isolated code bugs, clear profiler hotspots, and trivial UI/copy fixes.
+- **Hybrid Benchmark Scope**:
+  - General CAD geometry & mesh preprocessing: benchmark against commercial CAE preprocessors (`Ansys Meshing` / `SpaceClaim`, `BETA CAE ANSA`, `Altair HyperMesh`, `COMSOL`, `Coreform Cubit`), plus open-source/kernel references (`OCCT`, `Gmsh`, `Netgen`, `MMG`, `Salome`) when evaluating implementation feasibility.
+  - Chip-package, thin-layer, and multiphysics preprocessing: benchmark against EDA/chip-package tools (`Ansys Icepak` / `HFSS` / `SIwave`, `Cadence Celsius` / `Clarity`, `Siemens Simcenter Flotherm`).
+- **Confirmation Before Execution**: When a task meets the trigger criteria, propose a concise one-sentence research goal and obtain user confirmation before launching `deep-research`.
+- **Persistence & Linking**: Save completed benchmark reports to `docs/research/<topic>.md` using the template in `docs/research/README.md` (2-sentence summary, commercial comparison matrix with primary citations, CCEDA adopted vs. rejected decisions, and unresolved gaps), register them in `docs/research/README.md`, and link them from the corresponding items in `tasks/todo.md`.
+
+

@@ -320,6 +320,7 @@ void MainWindow::displayProjectGeometry(DisplayTimings* timings)
   if (meshingPanel_)
   {
     meshingPanel_->setSelectedGeometryTarget(std::nullopt, {}, {});
+    meshingPanel_->setGeometryEdgeGuidance(0, 0);
   }
   if (namedGroupsPanel_)
   {

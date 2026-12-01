@@ -1,3 +1,5 @@
+#include "domain/MeshConstraint.h"
+#include "domain/MeshNamedGroup.h"
 #include "geometry/OccGeometryHealingService.h"
 #include "geometry/OccGeometryRepository.h"
 #include "geometry/OccGeometryValidationService.h"
@@ -295,6 +297,150 @@ int main()
     expect(redoRepair.status == HealingOperationStatus::Succeeded
       && redoRepair.document && redoRepair.document->solidCount == 1,
       "Redoing RepairInvalidBrep must restore the 1 repaired valid solid");
+  }
+
+  // 6. Multi-Part assembly local healing: unmodified Part keeps its TShape, zero
+  // unmapped IDs, and 100% preserved MeshConstraint & MeshNamedGroup bindings
+  // across heal -> undo -> redo.
+  {
+    TopoDS_Shape healthyBox = BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 10.0, 10.0, 10.0).Shape();
+    TopoDS_Shape badTolBox = BRepPrimAPI_MakeBox(gp_Pnt(30.0, 0.0, 0.0), 10.0, 10.0, 10.0).Shape();
+    TopExp_Explorer vexp2(badTolBox, TopAbs_VERTEX);
+    expect(vexp2.More(), "Second box must have vertices");
+    builder.UpdateVertex(TopoDS::Vertex(vexp2.Current()), 0.5);
+
+    occ::handle<TDocStd_Document> multiDoc = new TDocStd_Document("BinXCAF");
+    multiDoc->Open(new TDocStd_Application());
+    XCAFDoc_DocumentTool::Set(multiDoc->Main());
+    XCAFDoc_DocumentTool::SetLengthUnit(multiDoc, 1.0, UnitsMethods_LengthUnit_Millimeter);
+    auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(multiDoc->Main());
+    const TDF_Label healthyLabel = shapeTool->AddShape(healthyBox, false);
+    TDataStd_Name::Set(healthyLabel, "HealthyPart");
+    const TDF_Label badLabel = shapeTool->AddShape(badTolBox, false);
+    TDataStd_Name::Set(badLabel, "TolerantPart");
+
+    healing.clearHistory();
+    activateDoc(repository, multiDoc, 30, "multi_part.step");
+
+    const auto doc30 = repository->domainDocument();
+    std::string healthyPartId;
+    std::string tolerantPartId;
+    std::string healthySolidId;
+    std::string healthyFaceId;
+    std::string tolerantSolidId;
+    for (const auto& e : doc30.entities)
+    {
+      if (e.kind == GeometryKind::Part && e.name == "HealthyPart") { healthyPartId = e.id; }
+      if (e.kind == GeometryKind::Part && e.name == "TolerantPart") { tolerantPartId = e.id; }
+    }
+    for (const auto& e : doc30.entities)
+    {
+      if (e.kind == GeometryKind::Solid && extractTopologyOwnerId(e.id) == healthyPartId && healthySolidId.empty())
+      {
+        healthySolidId = e.id;
+      }
+      if (e.kind == GeometryKind::Face && extractTopologyOwnerId(e.id) == healthyPartId && healthyFaceId.empty())
+      {
+        healthyFaceId = e.id;
+      }
+      if (e.kind == GeometryKind::Solid && extractTopologyOwnerId(e.id) == tolerantPartId && tolerantSolidId.empty())
+      {
+        tolerantSolidId = e.id;
+      }
+    }
+    expect(!healthyPartId.empty() && !tolerantPartId.empty()
+        && !healthySolidId.empty() && !healthyFaceId.empty() && !tolerantSolidId.empty(),
+      "Multi-part assembly must index both parts, solids, and faces");
+
+    const auto beforeHealthyShape = repository->lookupTopologyShape(30, healthySolidId);
+    expect(beforeHealthyShape.status == OccShapeLookupStatus::Found,
+      "Healthy solid shape must be resolvable before healing");
+
+    const std::vector<MeshConstraint> initialConstraints{
+      {MeshConstraintTargetKind::Solid, healthySolidId, 0.5, 0.0, true},
+      {MeshConstraintTargetKind::Face, healthyFaceId, 0.2, 0.4, true},
+      {MeshConstraintTargetKind::Solid, tolerantSolidId, 0.8, 0.0, true},
+    };
+    const std::vector<MeshNamedGroup> initialGroups{
+      {"HealthyMat", MeshNamedGroupKind::Material, {healthySolidId}},
+      {"HealthyBoundary", MeshNamedGroupKind::Boundary, {healthyFaceId}},
+    };
+
+    const auto multiReport = validation.checkDocumentBrep(30);
+    const auto plan = healing.planSafeAutomatic(30, multiReport);
+    expect(plan.isValid(), "Safe automatic plan must target the tolerant part");
+    const auto commitRes = healing.commitPlan(plan, false);
+    expect(commitRes.status == HealingOperationStatus::Succeeded
+        && commitRes.operation && commitRes.document && commitRes.document->revision == 31,
+      "Multi-part safe healing must succeed and increment revision to 31");
+
+    if (commitRes.operation && commitRes.document)
+    {
+      const auto& mapSummary = commitRes.operation->mappingSummary;
+      const bool healthyMarkedUnchanged = std::find(
+        mapSummary.unchangedOwnerIds.begin(), mapSummary.unchangedOwnerIds.end(),
+        healthyPartId) != mapSummary.unchangedOwnerIds.end();
+      const bool tolerantMarkedUnchanged = std::find(
+        mapSummary.unchangedOwnerIds.begin(), mapSummary.unchangedOwnerIds.end(),
+        tolerantPartId) != mapSummary.unchangedOwnerIds.end();
+      expect(healthyMarkedUnchanged && !tolerantMarkedUnchanged,
+        "Unmodified part must be in unchangedOwnerIds while healed part must not");
+
+      const bool anyHealthyUnmapped = std::any_of(
+        mapSummary.unmappedOldIds.begin(), mapSummary.unmappedOldIds.end(),
+        [&](const std::string& id) {
+          return id == healthyPartId || extractTopologyOwnerId(id) == healthyPartId;
+        });
+      expect(!anyHealthyUnmapped,
+        "No entity of an unmodified part may be reported in unmappedOldIds");
+
+      const std::string expectedHealthySolid31 = rewriteTopologyIdRevision(healthySolidId, 31);
+      const auto afterHealthyShape = repository->lookupTopologyShape(31, expectedHealthySolid31);
+      expect(afterHealthyShape.status == OccShapeLookupStatus::Found
+          && afterHealthyShape.shape.TShape() == beforeHealthyShape.shape.TShape(),
+        "Unmodified part solid must retain its exact TopoDS_TShape instance across commitPlan");
+
+      const auto remappedC31 = remapMeshConstraints(initialConstraints, mapSummary, *commitRes.document);
+      const auto remappedG31 = remapMeshNamedGroups(initialGroups, mapSummary, *commitRes.document);
+      expect(remappedC31.droppedTargetIds.empty() && remappedC31.constraints.size() == 3,
+        "All constraints (unmodified + healed part) must survive local healing");
+      expect(remappedG31.droppedTargetIds.empty() && remappedG31.groups.size() == 2,
+        "All named groups on unmodified part must survive local healing");
+
+      // Undo -> rev 32
+      const auto undoMulti = healing.undo(31);
+      expect(undoMulti.status == HealingOperationStatus::Succeeded
+          && undoMulti.operation && undoMulti.document && undoMulti.document->revision == 32,
+        "Undo of multi-part healing must succeed at rev 32");
+      if (undoMulti.operation && undoMulti.document)
+      {
+        const auto remappedC32 = remapMeshConstraints(
+          remappedC31.constraints, undoMulti.operation->mappingSummary, *undoMulti.document);
+        const auto remappedG32 = remapMeshNamedGroups(
+          remappedG31.groups, undoMulti.operation->mappingSummary, *undoMulti.document);
+        expect(remappedC32.droppedTargetIds.empty() && remappedC32.constraints.size() == 3,
+          "All constraints must survive healing undo");
+        expect(remappedG32.droppedTargetIds.empty() && remappedG32.groups.size() == 2,
+          "All named groups must survive healing undo");
+
+        // Redo -> rev 33
+        const auto redoMulti = healing.redo(32);
+        expect(redoMulti.status == HealingOperationStatus::Succeeded
+            && redoMulti.operation && redoMulti.document && redoMulti.document->revision == 33,
+          "Redo of multi-part healing must succeed at rev 33");
+        if (redoMulti.operation && redoMulti.document)
+        {
+          const auto remappedC33 = remapMeshConstraints(
+            remappedC32.constraints, redoMulti.operation->mappingSummary, *redoMulti.document);
+          const auto remappedG33 = remapMeshNamedGroups(
+            remappedG32.groups, redoMulti.operation->mappingSummary, *redoMulti.document);
+          expect(remappedC33.droppedTargetIds.empty() && remappedC33.constraints.size() == 3,
+            "All constraints must survive healing redo");
+          expect(remappedG33.droppedTargetIds.empty() && remappedG33.groups.size() == 2,
+            "All named groups must survive healing redo");
+        }
+      }
+    }
   }
 
   return failures == 0 ? 0 : 1;

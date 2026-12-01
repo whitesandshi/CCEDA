@@ -231,6 +231,16 @@ struct MeshNamedGroupRemapResult
     }
   }
 
+  std::unordered_set<std::string_view> unchangedOwners;
+  unchangedOwners.reserve(mapping.unchangedOwnerIds.size());
+  for (const auto& ownerId : mapping.unchangedOwnerIds)
+  {
+    if (!ownerId.empty())
+    {
+      unchangedOwners.insert(ownerId);
+    }
+  }
+
   for (const auto& group : existing)
   {
     if (!isValidMeshNamedGroup(group))
@@ -264,13 +274,24 @@ struct MeshNamedGroupRemapResult
       }
       else
       {
-        const auto kindIt = entityKinds.find(oldTargetId);
+        std::string candidateId;
+        const std::string_view ownerId = extractTopologyOwnerId(oldTargetId);
+        if (!ownerId.empty() && newDocument.revision > 0
+            && unchangedOwners.count(ownerId) > 0)
+        {
+          candidateId = rewriteTopologyIdRevision(oldTargetId, newDocument.revision);
+        }
+        if (candidateId.empty())
+        {
+          candidateId = oldTargetId;
+        }
+        const auto kindIt = entityKinds.find(candidateId);
         if (kindIt != entityKinds.end()
           && meshNamedGroupMatchesEntityKind(group.kind, kindIt->second))
         {
-          if (seenTargets.insert(oldTargetId).second)
+          if (seenTargets.insert(candidateId).second)
           {
-            remapped.targetGeometryIds.push_back(oldTargetId);
+            remapped.targetGeometryIds.push_back(std::move(candidateId));
           }
           mappedAny = true;
         }

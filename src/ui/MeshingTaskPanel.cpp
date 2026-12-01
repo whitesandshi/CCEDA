@@ -36,6 +36,30 @@ MeshingTaskPanel::MeshingTaskPanel(QWidget* parent) : QWidget(parent)
   layout->setContentsMargins(8, 8, 8, 8);
   layout->setSpacing(8);
 
+  edgeGuidanceBanner_ = new QWidget(this);
+  edgeGuidanceBanner_->setObjectName("meshingEdgeGuidanceBanner");
+  auto* guidanceLayout = new QHBoxLayout(edgeGuidanceBanner_);
+  guidanceLayout->setContentsMargins(6, 4, 6, 4);
+  guidanceLayout->setSpacing(8);
+  edgeGuidanceLabel_ = new QLabel(edgeGuidanceBanner_);
+  edgeGuidanceLabel_->setObjectName("meshingEdgeGuidanceLabel");
+  edgeGuidanceLabel_->setWordWrap(true);
+  edgeGuidanceLabel_->setStyleSheet(QStringLiteral("color: #b45309; font-weight: 600;"));
+  autoHealSafeButton_ = new QPushButton(tr("Auto-Heal Safe"), edgeGuidanceBanner_);
+  autoHealSafeButton_->setObjectName("meshingAutoHealSafeButton");
+  autoHealSafeButton_->setAccessibleName(tr("Run safe automatic geometry healing before meshing"));
+  autoHealSafeButton_->setVisible(false);
+  connect(autoHealSafeButton_, &QPushButton::clicked, this, [this] {
+    if (!busy_ && !generationBlocked_)
+    {
+      emit autoHealSafeRequested();
+    }
+  });
+  guidanceLayout->addWidget(edgeGuidanceLabel_, 1);
+  guidanceLayout->addWidget(autoHealSafeButton_, 0, Qt::AlignRight);
+  edgeGuidanceBanner_->setVisible(false);
+  layout->addWidget(edgeGuidanceBanner_);
+
   auto* settings = new QHBoxLayout;
   settings->setSpacing(8);
 
@@ -388,6 +412,10 @@ void MeshingTaskPanel::updateActionButtons()
   optimizeButton_->setEnabled(
     !busy_ && meshReady_ && !generationBlocked_ && !exportBlocked_);
   cancelButton_->setEnabled(busy_);
+  if (autoHealSafeButton_ != nullptr)
+  {
+    autoHealSafeButton_->setEnabled(!busy_ && !generationBlocked_);
+  }
   updateLocalConstraintControls();
 }
 
@@ -474,7 +502,49 @@ void MeshingTaskPanel::setBusy(bool busy)
   advancedSettingsPanel_->setEnabled(!busy_);
   if (localConstraintsToggle_ != nullptr) { localConstraintsToggle_->setEnabled(!busy_); }
   if (localConstraintsPanel_ != nullptr) { localConstraintsPanel_->setEnabled(!busy_); }
+  if (autoHealSafeButton_ != nullptr) { autoHealSafeButton_->setEnabled(!busy_ && !generationBlocked_); }
   updateActionButtons();
+}
+
+void MeshingTaskPanel::setGeometryEdgeGuidance(
+  std::size_t degeneratedEdgeCount, std::size_t smallEdgeCount)
+{
+  if (edgeGuidanceBanner_ == nullptr || edgeGuidanceLabel_ == nullptr
+      || autoHealSafeButton_ == nullptr)
+  {
+    return;
+  }
+  if (degeneratedEdgeCount == 0 && smallEdgeCount == 0)
+  {
+    edgeGuidanceLabel_->clear();
+    autoHealSafeButton_->setVisible(false);
+    edgeGuidanceBanner_->setVisible(false);
+    return;
+  }
+
+  if (degeneratedEdgeCount > 0 && smallEdgeCount > 0)
+  {
+    edgeGuidanceLabel_->setText(
+      tr("Geometry diagnostics found %1 degenerated edge(s) and %2 small edge(s), which may create low-quality elements. Consider running Auto-Heal Safe or adjusting minimum mesh size.")
+        .arg(static_cast<qulonglong>(degeneratedEdgeCount))
+        .arg(static_cast<qulonglong>(smallEdgeCount)));
+  }
+  else if (degeneratedEdgeCount > 0)
+  {
+    edgeGuidanceLabel_->setText(
+      tr("Geometry diagnostics found %1 degenerated edge(s). Consider running Auto-Heal Safe before meshing.")
+        .arg(static_cast<qulonglong>(degeneratedEdgeCount)));
+  }
+  else
+  {
+    edgeGuidanceLabel_->setText(
+      tr("Geometry diagnostics found %1 small edge(s), which may produce high-aspect-ratio elements. Consider adjusting minimum mesh size or repairing small features in the Issues panel.")
+        .arg(static_cast<qulonglong>(smallEdgeCount)));
+  }
+  edgeGuidanceLabel_->setAccessibleName(edgeGuidanceLabel_->text());
+  autoHealSafeButton_->setVisible(degeneratedEdgeCount > 0);
+  autoHealSafeButton_->setEnabled(!busy_ && !generationBlocked_);
+  edgeGuidanceBanner_->setVisible(true);
 }
 
 void MeshingTaskPanel::requestGeneration()

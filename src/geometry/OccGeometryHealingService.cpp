@@ -59,6 +59,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -658,7 +659,18 @@ ActionApplyResult applySingleActionToShape(
 
   try
   {
-    TopoDS_Shape workShape = BRepBuilderAPI_Copy(inputShape, true, true).Shape();
+    BRepBuilderAPI_Copy copier(inputShape, true, true);
+    TopoDS_Shape workShape = copier.Shape();
+    NCollection_List<TopoDS_Shape> copyArgs;
+    copyArgs.Append(inputShape);
+    occ::handle<BRepTools_History> copyHistory = new BRepTools_History(copyArgs, copier);
+    const auto composeHistory = [&](const occ::handle<BRepTools_History>& actionHistory) {
+      if (!actionHistory.IsNull())
+      {
+        copyHistory->Merge(actionHistory);
+      }
+      return copyHistory;
+    };
     switch (action.kind)
     {
     case domain::HealingActionKind::FixTolerance:
@@ -671,6 +683,7 @@ ActionApplyResult applySingleActionToShape(
       result.ok = true;
       result.changed = modified;
       result.shape = workShape;
+      result.history = copyHistory;
       return result;
     }
     case domain::HealingActionKind::FixDegeneratedEdges:
@@ -708,7 +721,7 @@ ActionApplyResult applySingleActionToShape(
       result.ok = true;
       result.changed = anyDone;
       result.shape = fixed;
-      result.history = context->History();
+      result.history = composeHistory(context->History());
       return result;
     }
     case domain::HealingActionKind::RepairInvalidBrep:
@@ -825,7 +838,7 @@ ActionApplyResult applySingleActionToShape(
       result.ok = true;
       result.changed = anySolidChanged || shapeFixPerformed;
       result.shape = fixed;
-      result.history = context->History();
+      result.history = composeHistory(context->History());
       return result;
     }
     case domain::HealingActionKind::SewFaces:
@@ -885,7 +898,7 @@ ActionApplyResult applySingleActionToShape(
         }
       }
 
-      result.history = context->History();
+      result.history = composeHistory(context->History());
       result.ok = true;
       result.changed = true;
       result.shape = finalShape;
@@ -964,7 +977,7 @@ ActionApplyResult applySingleActionToShape(
       result.ok = true;
       result.changed = !fixed.IsSame(workShape);
       result.shape = fixed;
-      result.history = context->History();
+      result.history = composeHistory(context->History());
       return result;
     }
     case domain::HealingActionKind::FragmentSolids:
@@ -994,7 +1007,7 @@ ActionApplyResult applySingleActionToShape(
       result.ok = true;
       result.changed = true;
       result.shape = splitter.Shape();
-      result.history = splitter.History();
+      result.history = composeHistory(splitter.History());
       return result;
     }
     }
@@ -1007,34 +1020,119 @@ ActionApplyResult applySingleActionToShape(
   return result;
 }
 
+struct OwnerShapeLookup
+{
+  NCollection_DataMap<TopoDS_Shape, std::string, TopTools_ShapeMapHasher> byShape;
+  std::unordered_map<const TopoDS_TShape*, std::string> byTShape;
+};
+
+struct PartEntityCounts
+{
+  std::size_t solids = 0;
+  std::size_t faces = 0;
+  std::size_t edges = 0;
+  std::size_t vertices = 0;
+
+  bool operator==(const PartEntityCounts& other) const noexcept
+  {
+    return solids == other.solids && faces == other.faces
+      && edges == other.edges && vertices == other.vertices;
+  }
+};
+
 domain::IdMappingSummary buildIdMappingSummary(
   const OccTopologySnapshot& oldTopology,
   const OccPreparedGeometry& newPrepared,
-  const std::vector<occ::handle<BRepTools_History>>& histories)
+  const std::unordered_set<std::string>& dirtyDefLabels,
+  const std::map<std::string, occ::handle<BRepTools_History>>& historyByDefLabel)
 {
   domain::IdMappingSummary summary;
-
-  // Build reverse index from TopoDS_Shape -> new geometryId.
-  NCollection_DataMap<TopoDS_Shape, std::string, TopTools_ShapeMapHasher> newShapeIds;
-  for (const auto& [newId, newShape] : newPrepared.topologyShapes)
+  if (!oldTopology.document || !oldTopology.topologyShapes)
   {
-    if (!newShape.IsNull() && !newShapeIds.IsBound(newShape))
+    return summary;
+  }
+
+  summary.beforeRevision = oldTopology.document->revision;
+  summary.afterRevision = newPrepared.document.revision;
+
+  std::unordered_map<std::string, std::string> oldPartToDefLabel;
+  oldPartToDefLabel.reserve(oldTopology.document->xcafLabels.size());
+  for (const auto& binding : oldTopology.document->xcafLabels)
+  {
+    if (!binding.geometryId.empty() && !binding.definitionLabel.empty())
     {
-      newShapeIds.Bind(newShape, newId);
+      oldPartToDefLabel[binding.geometryId] = binding.definitionLabel;
     }
   }
+
   std::unordered_set<std::string> newAssemblyPartIds;
+  std::unordered_map<std::string, PartEntityCounts> newPartCounts;
   for (const auto& entity : newPrepared.document.entities)
   {
     if (entity.kind == domain::GeometryKind::Assembly || entity.kind == domain::GeometryKind::Part)
     {
       newAssemblyPartIds.insert(entity.id);
     }
+    if (entity.kind == domain::GeometryKind::Part)
+    {
+      newPartCounts[entity.id] = {
+        entity.solidCount, entity.faceCount, entity.edgeCount, entity.vertexCount};
+    }
   }
 
-  if (!oldTopology.document || !oldTopology.topologyShapes)
+  // Any Part whose XCAF definition label was not mutated and whose Part counts match
+  // keeps its original TopoDS_TShape graph and identical subshape indexing across revisions.
+  std::unordered_set<std::string> unchangedOwnerSet;
+  for (const auto& entity : oldTopology.document->entities)
   {
-    return summary;
+    if (entity.kind != domain::GeometryKind::Part)
+    {
+      continue;
+    }
+    const auto defIt = oldPartToDefLabel.find(entity.id);
+    if (defIt == oldPartToDefLabel.end() || dirtyDefLabels.count(defIt->second) > 0)
+    {
+      continue;
+    }
+    const auto newCountsIt = newPartCounts.find(entity.id);
+    const PartEntityCounts oldCounts{
+      entity.solidCount, entity.faceCount, entity.edgeCount, entity.vertexCount};
+    if (newCountsIt != newPartCounts.end() && newCountsIt->second == oldCounts)
+    {
+      unchangedOwnerSet.insert(entity.id);
+    }
+  }
+  summary.unchangedOwnerIds.assign(unchangedOwnerSet.begin(), unchangedOwnerSet.end());
+  std::sort(summary.unchangedOwnerIds.begin(), summary.unchangedOwnerIds.end());
+
+  // Build reverse shape lookup ONLY for dirty Parts (avoiding millions of entries for
+  // untouched Parts in large assemblies).
+  std::unordered_map<std::string, OwnerShapeLookup> newShapesByDirtyOwner;
+  for (const auto& [newId, newShape] : newPrepared.topologyShapes)
+  {
+    if (newShape.IsNull())
+    {
+      continue;
+    }
+    const std::string_view ownerView = domain::extractTopologyOwnerId(newId);
+    if (ownerView.empty())
+    {
+      continue;
+    }
+    const std::string ownerId(ownerView);
+    if (unchangedOwnerSet.count(ownerId) > 0)
+    {
+      continue;
+    }
+    auto& lookup = newShapesByDirtyOwner[ownerId];
+    if (!lookup.byShape.IsBound(newShape))
+    {
+      lookup.byShape.Bind(newShape, newId);
+    }
+    if (const TopoDS_TShape* tshape = newShape.TShape().get())
+    {
+      lookup.byTShape.emplace(tshape, newId);
+    }
   }
 
   for (const auto& entity : oldTopology.document->entities)
@@ -1053,6 +1151,13 @@ domain::IdMappingSummary buildIdMappingSummary(
       continue;
     }
 
+    const std::string_view ownerView = domain::extractTopologyOwnerId(entity.id);
+    if (!ownerView.empty() && unchangedOwnerSet.count(std::string(ownerView)) > 0)
+    {
+      ++summary.mappedCount;
+      continue;
+    }
+
     const auto oldShapeIt = oldTopology.topologyShapes->find(entity.id);
     if (oldShapeIt == oldTopology.topologyShapes->end() || oldShapeIt->second.IsNull())
     {
@@ -1060,39 +1165,163 @@ domain::IdMappingSummary buildIdMappingSummary(
       continue;
     }
     const TopoDS_Shape& oldShape = oldShapeIt->second;
-
-    std::string mappedNewId;
-    if (newShapeIds.IsBound(oldShape))
+    const std::string ownerId(ownerView);
+    const auto ownerLookupIt = newShapesByDirtyOwner.find(ownerId);
+    if (ownerLookupIt == newShapesByDirtyOwner.end())
     {
-      mappedNewId = newShapeIds.Find(oldShape);
+      summary.unmappedOldIds.push_back(entity.id);
+      continue;
     }
-    else
-    {
-      for (const auto& hist : histories)
+    const OwnerShapeLookup& lookup = ownerLookupIt->second;
+
+    std::vector<std::string> matchedNewIds;
+    const auto addMatch = [&](const std::string& candidateId) {
+      if (!candidateId.empty()
+          && std::find(matchedNewIds.begin(), matchedNewIds.end(), candidateId)
+             == matchedNewIds.end())
       {
-        if (hist.IsNull())
+        matchedNewIds.push_back(candidateId);
+      }
+    };
+    const auto matchNewShape = [&](const TopoDS_Shape& candidateShape) {
+      if (candidateShape.IsNull())
+      {
+        return;
+      }
+      if (lookup.byShape.IsBound(candidateShape))
+      {
+        addMatch(lookup.byShape.Find(candidateShape));
+      }
+      else if (const TopoDS_TShape* tshape = candidateShape.TShape().get())
+      {
+        if (const auto tIt = lookup.byTShape.find(tshape); tIt != lookup.byTShape.end())
         {
-          continue;
+          addMatch(tIt->second);
         }
-        const NCollection_List<TopoDS_Shape>& modified = hist->Modified(oldShape);
-        for (NCollection_List<TopoDS_Shape>::Iterator it(modified); it.More(); it.Next())
+      }
+    };
+
+    matchNewShape(oldShape);
+
+    if (matchedNewIds.empty())
+    {
+      const auto defIt = oldPartToDefLabel.find(ownerId);
+      if (defIt != oldPartToDefLabel.end())
+      {
+        if (const auto histIt = historyByDefLabel.find(defIt->second);
+            histIt != historyByDefLabel.end() && !histIt->second.IsNull())
         {
-          if (newShapeIds.IsBound(it.Value()))
+          const auto& hist = histIt->second;
+          const auto collectFromHistory = [&](const TopoDS_Shape& queryShape) {
+            const NCollection_List<TopoDS_Shape>& modified = hist->Modified(queryShape);
+            for (NCollection_List<TopoDS_Shape>::Iterator it(modified); it.More(); it.Next())
+            {
+              matchNewShape(it.Value());
+            }
+          };
+          collectFromHistory(oldShape);
+          if (matchedNewIds.empty() && !oldShape.Location().IsIdentity())
           {
-            mappedNewId = newShapeIds.Find(it.Value());
-            break;
+            collectFromHistory(oldShape.Located(TopLoc_Location()));
           }
-        }
-        if (!mappedNewId.empty())
-        {
-          break;
         }
       }
     }
 
-    if (!mappedNewId.empty())
+    if (!matchedNewIds.empty())
     {
-      summary.mappings.push_back({entity.id, mappedNewId});
+      for (const std::string& newId : matchedNewIds)
+      {
+        summary.mappings.push_back({entity.id, newId});
+      }
+      ++summary.mappedCount;
+    }
+    else
+    {
+      summary.unmappedOldIds.push_back(entity.id);
+    }
+  }
+  return summary;
+}
+
+domain::IdMappingSummary buildUndoRedoMappingSummary(
+  const domain::IdMappingSummary& recorded,
+  domain::GeometryRevision currentRev,
+  domain::GeometryRevision nextRev,
+  bool isUndo,
+  const domain::GeometryDocument& currentDoc,
+  const domain::GeometryDocument& restoredDoc)
+{
+  domain::IdMappingSummary summary;
+  summary.beforeRevision = currentRev;
+  summary.afterRevision = nextRev;
+
+  std::unordered_set<std::string> restoredEntityIds;
+  restoredEntityIds.reserve(restoredDoc.entities.size());
+  std::unordered_set<std::string> restoredPartIds;
+  for (const auto& entity : restoredDoc.entities)
+  {
+    restoredEntityIds.insert(entity.id);
+    if (entity.kind == domain::GeometryKind::Part)
+    {
+      restoredPartIds.insert(entity.id);
+    }
+  }
+
+  std::unordered_set<std::string> unchangedOwnerSet;
+  for (const std::string& ownerId : recorded.unchangedOwnerIds)
+  {
+    if (restoredPartIds.count(ownerId) > 0 && unchangedOwnerSet.insert(ownerId).second)
+    {
+      summary.unchangedOwnerIds.push_back(ownerId);
+    }
+  }
+  std::sort(summary.unchangedOwnerIds.begin(), summary.unchangedOwnerIds.end());
+
+  std::unordered_set<std::string> mappedSourceIds;
+  const auto translateId = [](const std::string& id, domain::GeometryRevision rev) {
+    const std::string rewritten = domain::rewriteTopologyIdRevision(id, rev);
+    return rewritten.empty() ? id : rewritten;
+  };
+  for (const auto& entry : recorded.mappings)
+  {
+    const std::string& rawSrc = isUndo ? entry.newId : entry.oldId;
+    const std::string& rawDst = isUndo ? entry.oldId : entry.newId;
+    if (rawSrc.empty() || rawDst.empty())
+    {
+      continue;
+    }
+    const std::string srcId = translateId(rawSrc, currentRev);
+    const std::string dstId = translateId(rawDst, nextRev);
+    if (restoredEntityIds.count(dstId) > 0)
+    {
+      summary.mappings.push_back({srcId, dstId});
+      mappedSourceIds.insert(srcId);
+    }
+  }
+
+  for (const auto& entity : currentDoc.entities)
+  {
+    if (entity.kind == domain::GeometryKind::Assembly || entity.kind == domain::GeometryKind::Part)
+    {
+      if (restoredEntityIds.count(entity.id) > 0)
+      {
+        ++summary.mappedCount;
+      }
+      else
+      {
+        summary.unmappedOldIds.push_back(entity.id);
+      }
+      continue;
+    }
+    const std::string_view ownerView = domain::extractTopologyOwnerId(entity.id);
+    if (!ownerView.empty() && unchangedOwnerSet.count(std::string(ownerView)) > 0)
+    {
+      ++summary.mappedCount;
+      continue;
+    }
+    if (mappedSourceIds.count(entity.id) > 0)
+    {
       ++summary.mappedCount;
     }
     else
@@ -1221,30 +1450,22 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   }
 
   const auto oldTopology = repository_->topologySnapshot(plan.targetRevision);
-  std::vector<std::uint8_t> beforeBytes;
-  if (!serializeOccXcafToBytes(xcafSnap.xcaf, beforeBytes))
-  {
-    return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
-      "Could not capture XCAF undo snapshot"};
-  }
-
-  const occ::handle<TDocStd_Document> tempDoc = deserializeOccXcafFromBytes(beforeBytes);
-  if (tempDoc.IsNull())
-  {
-    return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
-      "Could not create isolated temporary XCAF document"};
-  }
-
+  const occ::handle<TDocStd_Document> liveDoc = xcafSnap.xcaf;
   const occ::handle<XCAFDoc_ShapeTool> shapeTool =
-    XCAFDoc_DocumentTool::ShapeTool(tempDoc->Main());
+    XCAFDoc_DocumentTool::ShapeTool(liveDoc->Main());
   if (shapeTool.IsNull())
   {
     return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
       "XCAF shape tool is unavailable"};
   }
 
+  // Phase A: Purely read-only staging per target definition label.
+  // Live XCAF document is untouched until every action succeeds.
   bool anyChanged = false;
-  std::vector<occ::handle<BRepTools_History>> histories;
+  std::map<std::string, TopoDS_Shape> originalDefShapes;
+  std::map<std::string, TopoDS_Shape> stagedDefShapes;
+  std::unordered_set<std::string> dirtyDefLabels;
+  std::map<std::string, occ::handle<BRepTools_History>> historyByDefLabel;
   for (const auto& action : plan.actions)
   {
     const auto defLabels = resolveDefinitionLabels(action.targetIds, *xcafSnap.document);
@@ -1257,14 +1478,23 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
     for (const auto& defLabelStr : defLabels)
     {
       TDF_Label refLabel;
-      TDF_Tool::Label(tempDoc->GetData(), defLabelStr.c_str(), refLabel, false);
+      TDF_Tool::Label(liveDoc->GetData(), defLabelStr.c_str(), refLabel, false);
       if (refLabel.IsNull())
       {
         return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
           "Target XCAF definition label was not found"};
       }
-      const TopoDS_Shape origShape = XCAFDoc_ShapeTool::GetShape(refLabel);
-      const auto applied = applySingleActionToShape(origShape, action);
+      auto origIt = originalDefShapes.find(defLabelStr);
+      if (origIt == originalDefShapes.end())
+      {
+        origIt = originalDefShapes.emplace(defLabelStr, XCAFDoc_ShapeTool::GetShape(refLabel)).first;
+      }
+      const auto stagedIt = stagedDefShapes.find(defLabelStr);
+      const TopoDS_Shape& currentShape = stagedIt != stagedDefShapes.end()
+        ? stagedIt->second
+        : origIt->second;
+
+      const auto applied = applySingleActionToShape(currentShape, action);
       if (!applied.ok)
       {
         return {HealingOperationStatus::RolledBack, std::nullopt, std::nullopt,
@@ -1272,12 +1502,21 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
       }
       if (applied.changed)
       {
-        shapeTool->SetShape(refLabel, applied.shape);
+        stagedDefShapes[defLabelStr] = applied.shape;
+        dirtyDefLabels.insert(defLabelStr);
         anyChanged = true;
-      }
-      if (!applied.history.IsNull())
-      {
-        histories.push_back(applied.history);
+        if (!applied.history.IsNull())
+        {
+          auto& combined = historyByDefLabel[defLabelStr];
+          if (combined.IsNull())
+          {
+            combined = applied.history;
+          }
+          else
+          {
+            combined->Merge(applied.history);
+          }
+        }
       }
     }
   }
@@ -1288,9 +1527,63 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
       "No geometry modifications were required"};
   }
 
+  // Phase B: Capture undo snapshot before mutating dirty definition labels, then apply
+  // in-place with an RAII rollback guard so untouched Parts keep their original TopoDS_TShape
+  // pointers and failed validation leaves the live XCAF document untouched.
+  std::vector<std::uint8_t> beforeBytes;
+  if (!serializeOccXcafToBytes(liveDoc, beforeBytes))
+  {
+    return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
+      "Could not capture XCAF undo snapshot"};
+  }
+
+  bool committed = false;
+  struct LiveDocRollbackGuard
+  {
+    const occ::handle<TDocStd_Document>& doc;
+    const occ::handle<XCAFDoc_ShapeTool>& tool;
+    const std::map<std::string, TopoDS_Shape>& originals;
+    const std::unordered_set<std::string>& dirtyLabels;
+    bool& isCommitted;
+
+    ~LiveDocRollbackGuard()
+    {
+      if (isCommitted)
+      {
+        return;
+      }
+      for (const std::string& labelStr : dirtyLabels)
+      {
+        const auto it = originals.find(labelStr);
+        if (it == originals.end())
+        {
+          continue;
+        }
+        TDF_Label label;
+        TDF_Tool::Label(doc->GetData(), labelStr.c_str(), label, false);
+        if (!label.IsNull())
+        {
+          tool->SetShape(label, it->second);
+        }
+      }
+      tool->UpdateAssemblies();
+    }
+  } rollbackGuard{liveDoc, shapeTool, originalDefShapes, dirtyDefLabels, committed};
+
+  for (const auto& [defLabelStr, newShape] : stagedDefShapes)
+  {
+    TDF_Label refLabel;
+    TDF_Tool::Label(liveDoc->GetData(), defLabelStr.c_str(), refLabel, false);
+    if (!refLabel.IsNull())
+    {
+      shapeTool->SetShape(refLabel, newShape);
+    }
+  }
+  shapeTool->UpdateAssemblies();
+
   const domain::GeometryRevision nextRev = repository_->nextRevision();
   const auto prepared = describeOccXcafDocument(
-    tempDoc, nextRev, xcafSnap.document->sourceName,
+    liveDoc, nextRev, xcafSnap.document->sourceName,
     xcafSnap.document->sourceLengthUnits, false);
   if (!prepared)
   {
@@ -1310,7 +1603,7 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   }
 
   std::vector<std::uint8_t> afterBytes;
-  if (!serializeOccXcafToBytes(tempDoc, afterBytes))
+  if (!serializeOccXcafToBytes(liveDoc, afterBytes))
   {
     return {HealingOperationStatus::Failed, std::nullopt, std::nullopt,
       "Could not serialize healed XCAF snapshot"};
@@ -1324,7 +1617,8 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   operation.beforeRevision = plan.targetRevision;
   operation.afterRevision = nextRev;
   operation.addressedIssueIds = plan.addressedIssueIds;
-  operation.mappingSummary = buildIdMappingSummary(oldTopology, *prepared, histories);
+  operation.mappingSummary = buildIdMappingSummary(
+    oldTopology, *prepared, dirtyDefLabels, historyByDefLabel);
   operation.confirmed = confirmed;
   operation.succeeded = true;
   operation.resultSummary = "Committed geometry healing";
@@ -1338,6 +1632,7 @@ HealingCommitResult OccGeometryHealingService::commitPlan(
   snapshots_.push_back({operation.operationId, std::move(beforeBytes), std::move(afterBytes)});
   history_.currentIndex = history_.operations.size();
 
+  committed = true;
   auto committedDoc = prepared->document;
   repository_->replace(
     prepared->xcaf,
@@ -1392,6 +1687,16 @@ HealingUndoRedoResult OccGeometryHealingService::undo(
   }
 
   --history_.currentIndex;
+  domain::HealingOperation transitionOp = history_.operations[idx];
+  transitionOp.beforeRevision = currentDoc.revision;
+  transitionOp.afterRevision = nextRev;
+  transitionOp.mappingSummary = buildUndoRedoMappingSummary(
+    history_.operations[idx].mappingSummary,
+    currentDoc.revision,
+    nextRev,
+    true,
+    currentDoc,
+    prepared->document);
   auto restoredDoc = prepared->document;
   repository_->replace(
     prepared->xcaf,
@@ -1399,7 +1704,7 @@ HealingUndoRedoResult OccGeometryHealingService::undo(
     std::move(prepared->records),
     std::move(prepared->topologyShapes),
     true);
-  return {HealingOperationStatus::Succeeded, history_.operations[idx], std::move(restoredDoc), {}};
+  return {HealingOperationStatus::Succeeded, std::move(transitionOp), std::move(restoredDoc), {}};
 }
 
 HealingUndoRedoResult OccGeometryHealingService::redo(
@@ -1445,6 +1750,16 @@ HealingUndoRedoResult OccGeometryHealingService::redo(
   }
 
   ++history_.currentIndex;
+  domain::HealingOperation transitionOp = history_.operations[idx];
+  transitionOp.beforeRevision = currentDocPtr->revision;
+  transitionOp.afterRevision = nextRev;
+  transitionOp.mappingSummary = buildUndoRedoMappingSummary(
+    history_.operations[idx].mappingSummary,
+    currentDocPtr->revision,
+    nextRev,
+    false,
+    *currentDocPtr,
+    prepared->document);
   auto restoredDoc = prepared->document;
   repository_->replace(
     prepared->xcaf,
@@ -1452,7 +1767,7 @@ HealingUndoRedoResult OccGeometryHealingService::redo(
     std::move(prepared->records),
     std::move(prepared->topologyShapes),
     true);
-  return {HealingOperationStatus::Succeeded, history_.operations[idx], std::move(restoredDoc), {}};
+  return {HealingOperationStatus::Succeeded, std::move(transitionOp), std::move(restoredDoc), {}};
 }
 
 domain::HealingHistory OccGeometryHealingService::history() const

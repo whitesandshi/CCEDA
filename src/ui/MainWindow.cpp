@@ -195,6 +195,18 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
           this, [this](const QString& geometryId) {
             selectTreeGeometryId(geometryId);
           });
+  connect(meshingPanel_, &MeshingTaskPanel::autoHealSafeRequested,
+          this, [this] {
+            if (geometryValidationPanel_ == nullptr)
+            {
+              return;
+            }
+            const auto report = geometryValidationPanel_->latestReport();
+            if (report && report->revision == document_.revision)
+            {
+              autoHealSafeIssues(document_.revision, *report);
+            }
+          });
   connect(namedGroupsPanel_, &NamedGroupsPanel::groupsChanged,
           this, [this] { setProjectDirty(true); });
   connect(namedGroupsPanel_, &NamedGroupsPanel::groupTargetsActivated,
@@ -270,6 +282,8 @@ MainWindow::MainWindow(std::shared_ptr<geometry::IGeometryService> geometryServi
               prepareCurrentMeshPresentation();
             }
           });
+  connect(qualityPanel_, &QualityInspectionPanel::optimizeMeshRequested, this,
+          [this] { startMeshOptimization(); });
   connect(qualityPanel_, &QualityInspectionPanel::issueOnlyDisplayChanged, this,
           [this](domain::MeshRevision meshRevision, bool enabled) {
             setIssueElementsOnly(meshRevision, enabled);
@@ -509,6 +523,28 @@ void MainWindow::createDocks(
   geometryValidationPanel_ = new GeometryValidationPanel(std::move(validationService), outputTabs_);
   connect(geometryValidationPanel_, &GeometryValidationPanel::solidActivated,
           this, &MainWindow::locateSolid);
+  connect(geometryValidationPanel_, &GeometryValidationPanel::validationReportUpdated,
+          this, [this](domain::GeometryRevision revision,
+                       const domain::GeometryValidationReport& report) {
+            if (meshingPanel_ == nullptr || revision != document_.revision)
+            {
+              return;
+            }
+            std::size_t degeneratedEdges = 0;
+            std::size_t smallEdges = 0;
+            for (const domain::GeometryIssue& issue : report.issues)
+            {
+              if (issue.code == "GEO_DEGENERATED_EDGE")
+              {
+                ++degeneratedEdges;
+              }
+              else if (issue.code == "GEO_SMALL_EDGE")
+              {
+                ++smallEdges;
+              }
+            }
+            meshingPanel_->setGeometryEdgeGuidance(degeneratedEdges, smallEdges);
+          });
   connect(geometryValidationPanel_, &GeometryValidationPanel::autoHealRequested,
           this, &MainWindow::autoHealSafeIssues);
   connect(geometryValidationPanel_, &GeometryValidationPanel::repairIssueRequested,
